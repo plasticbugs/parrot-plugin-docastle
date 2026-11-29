@@ -1,0 +1,27 @@
+# docastle.desc -- Mr. Do's Castle (MAME's docastle), the record the
+# plugin's board model (test/dc/dchost) and MAME both write ('DCFR').
+system docastle
+magic DCFR
+frames 3600
+pixevery 60
+fps 59.6591
+
+range "main RAM" :maincpu program 0x8000 0x97ff
+share "sprite RAM" :spriteram 0 0x1ff
+share "video RAM" :videoram 0 0x3ff
+share "colour RAM" :colorram 0 0x3ff
+range "sub RAM" :subcpu program 0x8000 0x87ff
+regs "main CPU registers" :maincpu PC:2 SP:2 AF:2 BC:2 DE:2 HL:2 IX:2 IY:2
+regs "sub CPU registers" :subcpu PC:2 SP:2 AF:2 BC:2 DE:2 HL:2 IX:2 IY:2
+
+# the script's names: coins (20 coin 1, 10 coin 2), p1 (01 right,
+# 02 up, 04 left, 08 down), buttons (01 fire, 02 fire 2, 08 start 1,
+# 80 start 2)
+input coins :SYSTEM 0x20 0x10
+input p1 :JOYS 0x01 0x02 0x04 0x08
+input buttons :BUTTONS 0x01 0x02 0x08 0x80
+
+# the four SN76489As, written by the sub CPU; the latch from each side
+tap sn :subcpu program 0xe000 0xefff
+tap mlatch :maincpu program 0xa000 0xa7ff
+tap slatch :subcpu program 0xa000 0xa7ff
