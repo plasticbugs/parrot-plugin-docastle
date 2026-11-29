@@ -16,7 +16,7 @@ Universal's 1983 arcade game, played from your own MAME ROM set.
 
 - The docastle set from MAME 0.288 (Mr. Do's Castle, set 1), as `docastle.zip` or its 11 files, in `/DOCASTLE` on the card. The screen says which file is missing.
 - The plugin goes in `/PLUGINS/ARCADE` with the other arcade games.
-- It runs the cart at 200 MHz.
+- It runs the cart at 150 MHz.
 - For a USB game pad, a powered USB hub between it and the cart.
 
 ## The picture
@@ -31,6 +31,8 @@ Mr. Do and the monsters are the console's sprites, so their colours don't run in
 - Parrot Cart plugin template and SDK, by the Parrot Cart contributors, MIT: <https://github.com/plasticbugs/parrot-plugin-template>
 - TinyUSB, by Ha Thach and contributors, MIT: <https://github.com/hathach/tinyusb>
 - Raspberry Pi Pico SDK, BSD 3-Clause: <https://github.com/raspberrypi/pico-sdk>
+
+Mr. Do's Castle is a trademark of its owner. This plugin isn't made or approved by them. It has none of the game's ROMs and needs your own.
 
 ## License
 

@@ -47,12 +47,13 @@ parrotcart_frames(mr_do_s_castle CONTROLLER2 BACK_TO_BACK)
 cvcart_features(mr_do_s_castle PADS CARD)
 
 # The plugin (docs/plugin-rules.md): the ID is yours for good; the version
-# is the release's tag without its v. At 200 MHz (the SDK's CLOCK.md) a
-# list takes 12.2 ms of its 16.77 on armcount's model (test/bench.c, lists
-# 300 to 900), the longest 17.8, none late; at 150 the average is 16.3 and
-# 8 of the 600 are late.
-# -DDC_CLOCK=150 builds the 150 MHz one, to compare.
-set(DC_CLOCK 200 CACHE STRING "the plugin's clock, MHz (150 or 200)")
-cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.4 BY "Parrot Cart"
+# is the release's tag without its v. It runs the cart at 150 MHz: on a
+# console without the Super Game Module, the picture is steadier there than
+# at 200 (the SDK's CLOCK.md). At 150 a list takes 16.3 ms of its 16.77 on
+# armcount's model (test/bench.c, lists 300 to 900) and 8 of the 600 are
+# late; at 200 it takes 12.2 ms, the longest 17.8, none late.
+# -DDC_CLOCK=200 builds the 200 MHz one, to compare.
+set(DC_CLOCK 150 CACHE STRING "the plugin's clock, MHz (150 or 200)")
+cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.5 BY "Parrot Cart"
               ICON src/icon.txt README CART-README.md FILE DOCASTLE.CVP
               HOME /DOCASTLE CLOCK ${DC_CLOCK})

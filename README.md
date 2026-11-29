@@ -16,7 +16,7 @@ Universal's 1983 arcade game, played from your own MAME ROM set.
 
 - The docastle set from MAME 0.288 (Mr. Do's Castle, set 1), as `docastle.zip` or its 11 files, in `/DOCASTLE` on the card. The screen says which file is missing.
 - The plugin goes in `/PLUGINS/ARCADE` with the other arcade games.
-- It runs the cart at 200 MHz.
+- It runs the cart at 150 MHz.
 - For a USB game pad, a powered USB hub between it and the cart.
 
 ## The picture
@@ -30,7 +30,7 @@ The arcade's screen stands up, so the play field sits on the left at its full wi
 - TinyUSB, by Ha Thach and contributors, MIT: <https://github.com/hathach/tinyusb>
 - Raspberry Pi Pico SDK, BSD 3-Clause: <https://github.com/raspberrypi/pico-sdk>
 
-Mr. Do's Castle is a trademark of its owner. The plugin has none of its ROMs and needs your own.
+Mr. Do's Castle is a trademark of its owner. This plugin isn't made or approved by them. It has none of the game's ROMs and needs your own.
 
 ## License
 
@@ -57,7 +57,7 @@ cmake -B build -G Ninja -DPICO_SDK_PATH=$HOME/pico-sdk
 ninja -C build
 ```
 
-That makes `build/DOCASTLE.CVP`. `-DDC_CLOCK=150` builds one for 150 MHz, to compare. It keeps up most of the time, but not in a busy scene.
+That makes `build/DOCASTLE.CVP`, which runs the cart at 150 MHz. `-DDC_CLOCK=200` builds one for 200 MHz, to compare. That one keeps up in busy scenes too, but on a console without the Super Game Module its picture is less steady.
 
 ## Testing
 
