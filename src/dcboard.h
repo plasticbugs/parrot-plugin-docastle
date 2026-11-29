@@ -35,6 +35,12 @@ typedef struct {
     uint8_t joys, buttons, system, dsw1, dsw2;
 } dc_inputs_t;
 extern dc_inputs_t dc_in;
+// The EXTRA letters the player up has, in main RAM: E 0x80, X 0x40, T 0x20,
+// R 0x10, A 0x08 (the ROM's 4605 sets one, 24A2 draws the flags from it,
+// and the players' turns swap it). After the fifth, the game shows all five
+// for about a second, then (its HUD down) the EXTRA scene, clears it, and
+// gives the extra life.
+#define DC_EXTRA 0x811a
 #define DC_DSW1_DEFAULT 0xdf            // easy, rack test off, bonus credit, extra easy, upright, 3 lives
 #define DC_DSW2_DEFAULT 0xff            // 1 coin 1 credit, both slots
 

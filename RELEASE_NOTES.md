@@ -1,3 +1,5 @@
+The play field now uses the arcade's full width, and the scores, lives and scene number have moved to a column on the right. EXTRA is there too, under the scores. The letters you have are white and the rest are dark blue. A little more of the sky above the castle is cut. In some scenes the scores and lives used to go missing, and now they show in every scene.
+
 Mr. Do and the monsters are now the console's own sprites, so they stay sharp over the castle's walls. Where more than four share a line, the rest are drawn into the picture as before.
 
 A few pixels of the picture could stay in the wrong colours for a few seconds after the cart put a misread right. They don't anymore.

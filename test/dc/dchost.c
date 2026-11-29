@@ -15,15 +15,27 @@
 //     (but for their pen 15, which still hides what's behind), turned and
 //     scaled whole, with those characters' other colours over it
 //   - each character made sprites: the pixels of it dcvideo.c shows (found
-//     by drawing the picture again with its colour changed), its 13 x 14 of
-//     them at its place, its sprites' colours, patterns and places
+//     by drawing the picture again with its colour changed), its DCP_CW x
+//     DCP_CH of them at its place, its sprites' colours, patterns and places
 //   - no TV line with more than 4 sprites, and no character left in the
 //     bitmap that its lines had room for
+//   - the HUD (the test's own rule: up while the arcade has 1ST's or 2ND's
+//     tiles in their place): each piece in the column at TV x 200-247 as
+//     the arcade's tiles draw it (its wall black), nothing else there, and
+//     the play field with the castle's wall in all of the HUD's places;
+//     and EXTRA under the scores, from the board's own record of the
+//     player's letters (main RAM $811A, read here at each VBLANK): the
+//     letters it has white, the rest dark blue, in the arcade's font
+//     (tiles 045 058 054 052 041, pen 15)
+// It exits 1 if any check fails. -dsw1 HEX: the board's DSW1 (db: the
+// rack test, which goes on to the next scene every few seconds, to see
+// every scene's colours). -poke F,ADDR,V: main RAM ADDR (hex) set to V
+// (hex) at VBLANK F (-poke 1000,811a,a8: E, T and A for the player up).
 // -sprites 0: all the characters in the bitmap, as up to 0.1.2. -tvflip 1:
 // the cart's picture of each state turned round, as a cocktail cabinet
 // shows player 2's turn (upright, the game never does).
 // DCHOST_DUMP=N prints the characters at picture N: each one's place,
-// sprites and colours, and its 13 x 14 twice: # for a pixel of its
+// sprites and colours, and its DCP_CW x DCP_CH twice: # for a pixel of its
 // sprites, a colour for one in the bitmap; then every pixel's colour.
 #include <inttypes.h>
 #include <stdio.h>
@@ -53,6 +65,9 @@ static uint32_t max_frames;                     // pictures of this VBLANK's sta
 static FILE *f_tv;
 static int tv_check, tv_sprites = 1, tv_flip;
 static uint32_t tv_bad, tv_made, tv_spr_bad, tv_skipped, tv_room_bad, tv_line_bad;
+static uint32_t tv_hud_up, tv_hud_bad, tv_hud_castle[32], tv_extra_lit[6], tv_extra_flags, tv_extra_odd;
+static long poke_at = -1;
+static unsigned poke_addr, poke_v;
 static uint32_t tv_refused_pics, tv_hw_pics, tv_chars_hw, tv_chars_bitmap, tv_refused_of[DCP_NCHAR], tv_two, tv_twos, tv_sprites_n;
 static arc_screen_t tv_screen;
 static dcp_room_t tv_room;
@@ -65,10 +80,29 @@ static void tv_band(int band, int k0, int k1, const uint8_t pens[8][DCP_TV_W]) {
 }
 // ---- the checks (-tvcheck) ------------------------------------------------------------
 static int fdiv(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
-// the play field's scaling, from its rule (lib/scalen: of each 6 columns
-// 2-3 made one, of each 9 lines 4-5)
-static int tv_col(int X) { static const int o[6] = {0, 1, 2, 2, 3, 4}; return 5 * fdiv(X, 6) + o[X - 6 * fdiv(X, 6)]; }
-static int tv_line(int r) { static const int o[9] = {0, 1, 2, 3, 4, 4, 5, 6, 7}; return 8 * fdiv(r, 9) + o[r - 9 * fdiv(r, 9)]; }
+// the play field's scaling, from lib/scalen's rule (scalen.h, scalen_map):
+// of n columns or lines to m, pair j of the n - m is output
+// (2j + 1) m / 2(n - m), its source lines that plus j and j + 1. It
+// repeats in steps of n / g to m / g (g: their greatest common divisor),
+// carried on past the edges. 192 columns to 192: as they are; 208 lines
+// to 192: of each 13, lines 6-7 made one (0.1.3's 192 to 160 and 216 to
+// 192: of each 6 columns 2-3, of each 9 lines 4-5). The sky (DCP_SKY) is
+// two lines into one, then the rest scaled so.
+static int rule(int n, int m, int r) {
+    int g = n, b = m;
+    while (b) { const int t = g % b; g = b; b = t; }
+    const int N = n / g, M = m / g, q = fdiv(r, N);
+    r -= q * N;
+    int k = r;
+    for (int j = 0; j < N - M; j++)
+        if ((2 * j + 1) * M / (2 * (N - M)) + j + 1 <= r) k--;
+    return q * M + k;
+}
+static int tv_col(int X) { return rule(DCP_W, DCP_TV_W, X); }
+static int tv_line(int r) {
+    if (r >= 0 && r < DCP_SKY) return r / 2;
+    return DCP_SKY / 2 + rule(DCP_FIELD_H - DCP_SKY, ARC_H - DCP_SKY / 2, r - DCP_SKY);
+}
 
 // an entry's 16 x 16 in the turned picture (dcpic.h: X = sy, Y = 232 - sx)
 static void box_of(const dcv_state_t *v, int e, int *X0, int *Y0) {
@@ -252,8 +286,154 @@ static void tv_check_picture(uint32_t n, const dcv_state_t *w) {
     tv_refused_pics += refused;
 }
 
+// ---- the HUD's checks -----------------------------------------------------------------
+// The test's own rule: the HUD is up while 1ST's tiles (08c 098 0a1) are at
+// column 26, rows 7-9, or 2ND's (08d 09d 09e) at rows 22-24, in any colour,
+// and the picture isn't turned round; the castle's colour is theirs. Its
+// pieces (the tilemap's column, first row, tiles) and where the column
+// has them (TV cells); and the places only the wall fills (row 17).
+#define T_WALL 0x08a
+static const struct { int col, row, n, tx, ty; const char *name; } t_hud[] = {
+    {26, 7, 3, 27, 2, "1ST"},    {25, 5, 6, 25, 3, "player 1's score"},
+    {26, 22, 3, 27, 5, "2ND"},   {25, 20, 6, 25, 6, "player 2's score"},
+    {1, 5, 4, 26, 17, "lives"},  {1, 9, 4, 26, 18, "lives"},  {1, 13, 4, 26, 19, "lives"},
+    {1, 18, 5, 25, 21, "SCENE"}, {1, 23, 5, 25, 22, "the scene's number"},
+    {1, 17, 1, -1, -1, NULL},
+};
+#define T_NHUD (int)(sizeof t_hud / sizeof t_hud[0])
+static const int t_extra[5] = {0x045, 0x058, 0x054, 0x052, 0x041};   // E X T R A
+#define T_EXTRA_TX 25
+#define T_EXTRA_TY 9
+static int t_code(const dcv_state_t *v, int col, int row) {
+    const int t = row * 32 + col;
+    return v->video_ram[t] + ((v->colour_ram[t] & 0x20) << 3);
+}
+static int t_hud_up(const dcv_state_t *v, int *castle) {
+    if (v->flip) return 0;
+    if (t_code(v, 26, 7) == 0x08c && t_code(v, 26, 8) == 0x098 && t_code(v, 26, 9) == 0x0a1) {
+        *castle = v->colour_ram[7 * 32 + 26] & 0x1f;
+        return 1;
+    }
+    if (t_code(v, 26, 22) == 0x08d && t_code(v, 26, 23) == 0x09d && t_code(v, 26, 24) == 0x09e) {
+        *castle = v->colour_ram[22 * 32 + 26] & 0x1f;
+        return 1;
+    }
+    return 0;
+}
+// v as the play field shows it: with the HUD up, the castle's wall in all of its places
+static void t_walled(const dcv_state_t *v, dcv_state_t *out) {
+    int castle;
+    *out = *v;
+    if (!t_hud_up(v, &castle)) return;
+    for (int h = 0; h < T_NHUD; h++)
+        for (int i = 0; i < t_hud[h].n; i++) {
+            const int t = (t_hud[h].row + i) * 32 + t_hud[h].col;
+            out->video_ram[t] = T_WALL & 0xff;
+            out->colour_ram[t] = (uint8_t)((v->colour_ram[t] & 0xc0) | castle | ((T_WALL >> 8) << 5));
+        }
+}
+// The column (TV x 192-255) against the arcade's tiles: each piece's tiles
+// as dcvideo.c draws them (no sprites), turned (a tile at column c, row r is
+// the turned picture's 8 x 8 at X = 8 (r - 4), Y = 240 - 8 c), the wall's
+// tile black and the castle colour's pens 4 and 7 (the wall behind the
+// letters and lives) black; black everywhere else, and all black with the
+// HUD down. As dcpic.c drew it (dcp_hud_px), and on the screen wherever 8
+// pixels have no more than two colours (the bitmap's).
+static uint8_t g_blank[0x8000];         // a sprites' ROM with nothing in it
+static void tv_check_hud(uint32_t n, const dcv_state_t *v) {
+    static uint8_t T[DCP_H * DCP_W], native[DCV_W * DCV_H], E[ARC_H][ARC_W - DCP_HUD_X], px[ARC_W * ARC_H];
+    memset(E, 1, sizeof E);
+    int castle = 0;
+    const int up = t_hud_up(v, &castle);
+    if (up) {
+        tv_hud_up++;
+        tv_hud_castle[castle]++;
+        dcv_init(tv_tiles, g_blank, rom.prom);
+        dcp_portrait_full(v, T, native);
+        dcv_init(tv_tiles, rom.sprites, rom.prom);
+        for (int h = 0; h < T_NHUD; h++) {
+            if (!t_hud[h].name) continue;
+            for (int i = 0; i < t_hud[h].n; i++) {
+                const int row = t_hud[h].row + i, code = t_code(v, t_hud[h].col, row);
+                const int X = 8 * (row - 4), Y = 240 - 8 * t_hud[h].col;
+                for (int y = 0; y < 8; y++)
+                    for (int x = 0; x < 8; x++) {
+                        const uint8_t pen = T[(Y + y) * DCP_W + X + x];
+                        const int wall = code == T_WALL || ((pen >> 3) == castle && ((pen & 7) == 4 || (pen & 7) == 7));
+                        E[t_hud[h].ty * 8 + y][(t_hud[h].tx + i) * 8 + x - DCP_HUD_X] = wall ? ARC_BLACK : dcp_tms[pen];
+                    }
+            }
+        }
+        // EXTRA: each letter's tile from the ROM, turned (its line y, pixel x:
+        // the tile's x = 7 - y, y = x)
+        int lit = 0;
+        for (int i = 0; i < 5; i++) {
+            const int on = v->extra & (0x80 >> i);
+            lit += on != 0;
+            for (int y = 0; y < 8; y++)
+                for (int x = 0; x < 8; x++) {
+                    const int code = t_extra[i], tx = 7 - y, ty = x;
+                    const uint8_t b = tv_tiles[code * 32 + ty * 4 + (tx >> 1)];
+                    const int pen = (tx & 1) ? (b & 0x0f) : (b >> 4);
+                    E[T_EXTRA_TY * 8 + y][(T_EXTRA_TX + i) * 8 + x - DCP_HUD_X] = pen == 15 ? (on ? 15 : 4) : ARC_BLACK;
+                }
+        }
+        tv_extra_lit[lit]++;
+    }
+    // $811A against the arcade's own flags (sprite entries 91-95 above the
+    // castle, codes e0-e3 for E up to f0-f3 for A): the game sets the byte a
+    // couple of frames before it draws the flag, so the last few count
+    static uint8_t was[4];
+    memmove(was + 1, was, 3);
+    was[0] = v->extra;
+    int flags = 0;
+    for (int i = 0; i < 5; i++) {
+        const uint8_t *e = v->sprite_ram + 4 * (91 + i);
+        if ((e[3] & 0xfc) == 0xe0 + 4 * i && e[0] > 16 && e[0] < 224) flags |= 0x80 >> i;
+    }
+    if (up && flags) {
+        tv_extra_flags++;
+        int ok = 0;
+        for (int k = 0; k < 4; k++) ok |= (was[k] & 0xf8) == flags;
+        if (!ok && tv_extra_odd++ < 8)
+            fprintf(stderr, "dchost: frame %u: the arcade's EXTRA flags %02x, $811A %02x\n", (unsigned)n, flags, v->extra);
+    }
+    arc_screen_wanted(&tv_screen, px);
+    int bad = 0, fx = 0, fy = 0;
+    const char *what = NULL;
+    for (int y = 0; y < ARC_H; y++)
+        for (int x0 = 0; x0 < ARC_W - DCP_HUD_X; x0 += 8) {
+            uint8_t cs[3];
+            int ncol = 0;
+            for (int x = x0; x < x0 + 8; x++) {
+                const uint8_t e = E[y][x], d = dcp_hud_px[y][x] ? dcp_hud_px[y][x] : ARC_BLACK;
+                if (e != d && !bad++) fx = x, fy = y, what = "as drawn";
+                int k = 0;
+                while (k < ncol && cs[k] != e) k++;
+                if (k == ncol && ncol < 3) cs[ncol++] = e;
+            }
+            if (ncol > 2) continue;     // (more than the bitmap's two colours: as drawn only)
+            for (int x = x0; x < x0 + 8; x++) {
+                const uint8_t sc = px[y * ARC_W + DCP_HUD_X + x] ? px[y * ARC_W + DCP_HUD_X + x] : ARC_BLACK;
+                if (sc != E[y][x] && !bad++) fx = x, fy = y, what = "on the screen";
+            }
+        }
+    if (bad) {
+        const char *piece = "a place no piece has";
+        for (int h = 0; h < T_NHUD; h++)
+            if (t_hud[h].name && fy / 8 == t_hud[h].ty && fx / 8 + DCP_HUD_X / 8 >= t_hud[h].tx &&
+                fx / 8 + DCP_HUD_X / 8 < t_hud[h].tx + t_hud[h].n)
+                piece = t_hud[h].name;
+        if (fy / 8 == T_EXTRA_TY && fx / 8 + DCP_HUD_X / 8 >= T_EXTRA_TX && fx / 8 + DCP_HUD_X / 8 < T_EXTRA_TX + 5) piece = "EXTRA";
+        if (tv_hud_bad++ < 8)
+            fprintf(stderr, "dchost: frame %u: the HUD's column differs %s (HUD %s, castle %02x): %d pixels, first at TV %d,%d (%s)\n",
+                    (unsigned)n, what, up ? "up" : "down", castle, bad, fx + DCP_HUD_X, fy, piece);
+    }
+}
+
 static void tv_picture(uint32_t n) {
     static dcv_state_t v, w;
+    if ((long)n == poke_at) dc.main_ram[(poke_addr - 0x8000) & 0x1fff] = (uint8_t)poke_v;
     static uint8_t full[DCP_H * DCP_W], want[ARC_H][DCP_TV_W], px[ARC_W * ARC_H];
     static uint32_t rgb[ARC_W * ARC_H];
     keep(&v);
@@ -281,7 +461,8 @@ static void tv_picture(uint32_t n) {
         }
     }
     if (tv_check) {
-        dcp_hud_walled(&v, &w);
+        t_walled(&v, &w);
+        tv_check_hud(n, &v);
         if (tv_sprites) tv_check_picture(n, &w);
         else {
             // dcvideo.c's picture of the same state, the HUD walled, turned and
@@ -324,6 +505,7 @@ static void keep(dcv_state_t *v) {
     memcpy(v->colour_ram, dc.colour_ram, sizeof v->colour_ram);
     memcpy(v->sprite_ram, dc.sprite_ram, sizeof v->sprite_ram);
     v->flip = dc.flip;
+    v->extra = dc.main_ram[0x811a - 0x8000];   // (DC_EXTRA: the player's EXTRA letters)
 }
 
 void dc_on_vblank(void) {
@@ -432,6 +614,13 @@ int main(int argc, char **argv) {
         else if (!strcmp(k, "-tvcheck")) tv_check = atoi(v);
         else if (!strcmp(k, "-sprites")) tv_sprites = atoi(v);
         else if (!strcmp(k, "-tvflip")) tv_flip = atoi(v);
+        else if (!strcmp(k, "-dsw1")) dc_in.dsw1 = (uint8_t)strtol(v, NULL, 16);
+        else if (!strcmp(k, "-poke")) {
+            char *e;
+            poke_at = strtol(v, &e, 10);
+            poke_addr = (unsigned)strtol(e + 1, &e, 16);
+            poke_v = (unsigned)strtol(e + 1, NULL, 16);
+        }
         else { fprintf(stderr, "dchost: %s?\n", k); return 2; }
     }
     if (!zip) { fprintf(stderr, "dchost: -zip docastle.zip\n"); return 2; }
@@ -473,6 +662,26 @@ int main(int argc, char **argv) {
             if (dcp_tv_col(X) != tv_col(X)) { fprintf(stderr, "dchost: column %d to %d, not %d\n", X, dcp_tv_col(X), tv_col(X)); return 1; }
         for (int r = -27; r < DCP_FIELD_H + 27; r++)
             if (dcp_tv_line(r) != tv_line(r)) { fprintf(stderr, "dchost: line %d to %d, not %d\n", r, dcp_tv_line(r), tv_line(r)); return 1; }
+        // a character's columns and lines kept: of each TV column (line) its
+        // 16 reach from a place in step with the scaling, the first
+        for (int u = 0; u < DCP_CW; u++)
+            if (tv_col(dcp_cpick[u]) != u || (dcp_cpick[u] && tv_col(dcp_cpick[u] - 1) == u)) {
+                fprintf(stderr, "dchost: a character's column %d is its %d\n", u, dcp_cpick[u]);
+                return 1;
+            }
+        for (int v = 0; v < DCP_CH; v++)
+            if (tv_line(DCP_SKY + dcp_rpick[v]) - DCP_SKY / 2 != v ||
+                (dcp_rpick[v] && tv_line(DCP_SKY + dcp_rpick[v] - 1) - DCP_SKY / 2 == v)) {
+                fprintf(stderr, "dchost: a character's line %d is its %d\n", v, dcp_rpick[v]);
+                return 1;
+            }
+        if (tv_col(15) != DCP_CW - 1 || tv_line(DCP_SKY + 15) - DCP_SKY / 2 != DCP_CH - 1) {
+            fprintf(stderr, "dchost: a character is %d x %d on the TV, not %d x %d\n", tv_col(15) + 1,
+                    tv_line(DCP_SKY + 15) - DCP_SKY / 2 + 1, DCP_CW, DCP_CH);
+            return 1;
+        }
+        fprintf(stderr, "dchost: the play field at TV x %d, %d x %d from %d x %d (lines %d to %d); a character %d x %d\n",
+                DCP_TV_X, DCP_TV_W, ARC_H, DCP_W, DCP_FIELD_H, DCP_FIELD_Y0, DCP_FIELD_Y0 + DCP_FIELD_H - 1, DCP_CW, DCP_CH);
     }
     dcs_init();
     if (rate) dcs_rate(rate);
@@ -516,6 +725,14 @@ int main(int argc, char **argv) {
             if (tv_refused_of[i]) fprintf(stderr, " %d:%u", DCP_CHAR0 + i, (unsigned)tv_refused_of[i]);
         fprintf(stderr, "\n");
     }
+    if (tv_check) {
+        fprintf(stderr, "dchost: HUD: up in %u pictures (the castle's colour:", (unsigned)tv_hud_up);
+        for (int c = 0; c < 32; c++)
+            if (tv_hud_castle[c]) fprintf(stderr, " %02x %u", c, (unsigned)tv_hud_castle[c]);
+        fprintf(stderr, "), %u with the column wrong; EXTRA, pictures by letters lit:", (unsigned)tv_hud_bad);
+        for (int k = 0; k <= 5; k++) fprintf(stderr, " %d:%u", k, (unsigned)tv_extra_lit[k]);
+        fprintf(stderr, "; the arcade's flags up in %u, %u not as $811A has them\n", (unsigned)tv_extra_flags, (unsigned)tv_extra_odd);
+    }
     for (int c = 0; c < 2; c++) if (f_tr[c]) fclose(f_tr[c]);
-    return 0;
+    return tv_check && (tv_bad || tv_spr_bad || tv_hud_bad || tv_extra_odd) ? 1 : 0;
 }

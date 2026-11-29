@@ -26,7 +26,7 @@ target_include_directories(mr_do_s_castle PRIVATE src src/dcz80)
 target_compile_definitions(mr_do_s_castle PRIVATE Z80_NO_TRACE=1 Z80_COMPACT=1)   # (Z80_COMPACT: 15 KB less, 2% slower; lib/z80/README.md)
 # The play field on the TV (src/dcpic.h): DC_TOP lines cut off the top of
 # the arcade's picture, then DC_SKY lines (the sky) made half as tall.
-set(DC_TOP 16 CACHE STRING "lines cut off the top of the play field (0 or 16)")
+set(DC_TOP 24 CACHE STRING "lines cut off the top of the play field (0, 16 or 24)")
 set(DC_SKY 0 CACHE STRING "lines of sky made half as tall (even; 0: none)")
 target_compile_definitions(mr_do_s_castle PRIVATE DCP_FIELD_Y0=${DC_TOP} DCP_SKY=${DC_SKY})
 # the board, its sound and the picture as an emulator's files are built
@@ -48,10 +48,11 @@ cvcart_features(mr_do_s_castle PADS CARD)
 
 # The plugin (docs/plugin-rules.md): the ID is yours for good; the version
 # is the release's tag without its v. At 200 MHz (the SDK's CLOCK.md) a
-# list takes 12.5 ms of its 16.77 on armcount's model (test/bench.c), the
-# longest 15.8; at 150 the average is 16.7 and some are late.
+# list takes 12.2 ms of its 16.77 on armcount's model (test/bench.c, lists
+# 300 to 900), the longest 17.8, none late; at 150 the average is 16.3 and
+# 8 of the 600 are late.
 # -DDC_CLOCK=150 builds the 150 MHz one, to compare.
 set(DC_CLOCK 200 CACHE STRING "the plugin's clock, MHz (150 or 200)")
-cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.3 BY "Parrot Cart"
+cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.4 BY "Parrot Cart"
               ICON src/icon.txt README CART-README.md FILE DOCASTLE.CVP
               HOME /DOCASTLE CLOCK ${DC_CLOCK})

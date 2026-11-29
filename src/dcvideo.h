@@ -18,6 +18,7 @@ typedef struct {
     _Alignas(4) uint8_t video_ram[0x400];   // (words: dcpic.c compares them a word at a time)
     uint8_t colour_ram[0x400], sprite_ram[0x200];
     bool flip;
+    uint8_t extra;                      // the EXTRA letters the player up has (main RAM $811A; dcpic.c's HUD)
 } dcv_state_t;
 
 // the graphics ROMs as they are: tiles 16 KB (512 of 8x8, 4 bits a pixel),

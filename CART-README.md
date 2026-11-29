@@ -21,7 +21,7 @@ Universal's 1983 arcade game, played from your own MAME ROM set.
 
 ## The picture
 
-The arcade's screen stands up, so the play field is scaled to three quarters in the middle of the TV. The scores, lives and scene number are at the sides at their own size.
+The arcade's screen stands up, so the play field sits on the left at its full width, squeezed a little to fit the TV's height. The scores, EXTRA, lives and scene number are in a column on the right at their own size. The top of the sky above the castle isn't shown.
 
 Mr. Do and the monsters are the console's sprites, so their colours don't run into the walls. The console shows four sprites on a line, so when more share a floor, the extra ones are drawn into the picture.
 

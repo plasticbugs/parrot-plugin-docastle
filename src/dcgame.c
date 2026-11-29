@@ -36,6 +36,7 @@ void dc_on_vblank(void) {
     memcpy(v->colour_ram, dc.colour_ram, sizeof v->colour_ram);
     memcpy(v->sprite_ram, dc.sprite_ram, sizeof v->sprite_ram);
     v->flip = dc.flip;
+    v->extra = dc.main_ram[DC_EXTRA - 0x8000];
 }
 
 void dc_on_sn(int chip, uint8_t data, uint64_t tick) { dcs_write(chip, data, tick); }

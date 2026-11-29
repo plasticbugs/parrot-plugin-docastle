@@ -21,7 +21,7 @@
 // strips (but for a pen 15 of theirs, which still hides the entries behind
 // it). Each is worked out by itself instead: the pixels of its 16 x 16 the
 // arcade shows (its pens 8-14, with no tile's pen 8-15 and no later
-// entry's pen 8-15 there), its 13 x 14 of those (dcp_cpick, dcp_rpick),
+// entry's pen 8-15 there), its DCP_CW x DCP_CH of those (dcp_cpick, dcp_rpick),
 // its sprites' colours, and the rest, which the bitmap shows: those are
 // put over the bands' scaled lines wherever a band is made.
 #include "dcpic.h"
@@ -71,6 +71,8 @@ static scalen_map_t s_cols, s_rows;
 static uint8_t s_band_lo[BANDS], s_band_hi[BANDS];     // the strips each TV band reads
 static uint8_t s_kof[DCP_W];            // the TV column each column of the picture goes into
 static uint8_t s_lof[DCP_FIELD_H];      // the TV line each line of the play field goes into
+static int s_cper[2], s_rper[2];        // the scaling's steps: columns n to m, the lines after the sky n to m
+uint8_t dcp_cpick[DCP_CW], dcp_rpick[DCP_CH];  // a character's columns and lines kept (below, "the characters")
 static dcp_char_t *s_chr;               // the characters (dcp_room; NULL: all in the bitmap)
 static arc_sprite_t *s_list;            // their sprites
 
@@ -86,6 +88,15 @@ static inline uint8_t tile_fg(uint32_t w) {
 
 static inline int tile_pen(int code, int y, int x) {
     return (int)(s_tile[code][y] >> (x < 4 ? 8 * x : 8 * (x - 4) + 4)) & 0x0f;
+}
+
+static int gcd(int a, int b) {
+    while (b) {
+        const int t = a % b;
+        a = b;
+        b = t;
+    }
+    return a;
 }
 
 void dcp_init(const uint8_t *tiles, const uint8_t *prom) {
@@ -121,6 +132,15 @@ void dcp_init(const uint8_t *tiles, const uint8_t *prom) {
         s_lof[s_rows.pos[k]] = (uint8_t)k;
         if (s_rows.pair[k]) s_lof[s_rows.pos[k] + 1] = (uint8_t)k;
     }
+    // the steps the scaling repeats in (192 to 192: 1 to 1; 208 to 192: 13
+    // to 12), for places past the edges
+    const int gc = gcd(DCP_W, DCP_TV_W), nr = DCP_FIELD_H - DCP_SKY, mr = ARC_H - DCP_SKY / 2, gr = gcd(nr, mr);
+    s_cper[0] = DCP_W / gc, s_cper[1] = DCP_TV_W / gc;
+    s_rper[0] = nr / gr, s_rper[1] = mr / gr;
+    // a character's columns and lines kept: the scaling's of 16 from column
+    // 0 and from the first line after the sky
+    for (int u = 0; u < DCP_CW; u++) dcp_cpick[u] = (uint8_t)s_cols.pos[u];
+    for (int v = 0; v < DCP_CH; v++) dcp_rpick[v] = (uint8_t)(s_rows.pos[DCP_SKY / 2 + v] - DCP_SKY);
     // the strips each band of 8 TV lines reads: its source lines, and for
     // two lines made one, the lines either side (scalen_row's)
     for (int b = 0; b < BANDS; b++) {
@@ -166,28 +186,71 @@ void dcp_room(arc_screen_t *s, dcp_room_t *room) {
 }
 
 // ---- the HUD --------------------------------------------------------------------------
-// The tiles of the scores, 1ST and 2ND, the lives and SCENE, while the game
-// shows them (their colours; other screens use these places for their own
-// text, and those stay in the play field).
-static inline bool hud_cell(int col, int row, uint8_t colour) {
-    if (col == 26) return ((row >= 7 && row <= 9) || (row >= 22 && row <= 24)) && colour == 0x11;
-    if (col == 25)
-        return ((row >= 5 && row <= 10) || (row >= 20 && row <= 25)) && (colour == 0x11 || colour == 0x1c || colour == 0x1f);
-    if (col == 1) return row >= 5 && row <= 27 && colour == 0x11;
+// The scores, 1ST and 2ND, the lives and SCENE are tiles in the HUD's
+// places (hud_place), in the castle's colour (0x11, 0x02, 0x10 and 0x12
+// by turns, scene by scene, and 0x0f in the attract mode's game), the
+// scores' digits in their own (0x1c, 0x1f). The game has them up while
+// 1ST's tiles (or 2ND's) are in their place, whatever their colour. Then
+// every HUD place is the HUD's: drawn in the column, and the play field
+// shows the castle's wall there, in the castle's colour. Other screens
+// (the high scores) use these places for their own text, and that stays in
+// the play field. Turned round (the board's flip), the HUD stays where the
+// game puts it, in the play field. EXTRA (s_extra_code) is drawn with the
+// HUD, whenever it is drawn, and while it's up.
+static inline bool hud_place(int col, int row) {
+    if (col == 26) return (row >= 7 && row <= 9) || (row >= 22 && row <= 24);
+    if (col == 25) return (row >= 5 && row <= 10) || (row >= 20 && row <= 25);
+    return col == 1 && row >= 5 && row <= 27;
+}
+#define WALL 0x08a                      // the castle wall's tile
+static bool s_hud_on;                   // this picture's HUD is up (hud_up)
+static uint8_t s_castle;                // and its colour
+
+static inline int tile_code(const dcv_state_t *v, int t) { return v->video_ram[t] + ((v->colour_ram[t] & 0x20) << 3); }
+
+// is the HUD up in v: 1ST's three tiles at column 26, rows 7-9, or 2ND's at
+// rows 22-24 (not turned round); and the castle's colour, theirs
+static bool hud_up(const dcv_state_t *v, uint8_t *castle) {
+    static const uint16_t word[2][3] = {{0x08c, 0x098, 0x0a1}, {0x08d, 0x09d, 0x09e}};   // 1ST, 2ND
+    static const uint8_t row0[2] = {7, 22};
+    if (v->flip) return false;
+    for (int k = 0; k < 2; k++) {
+        bool there = true;
+        for (int i = 0; i < 3; i++) there &= tile_code(v, (row0[k] + i) * 32 + 26) == word[k][i];
+        if (there) {
+            *castle = v->colour_ram[row0[k] * 32 + 26] & 0x1f;
+            return true;
+        }
+    }
     return false;
 }
-#define WALL 0x08a                      // the castle wall's tile, colour 0x11
 
-// where each piece goes in the margins: the tilemap's column, its first
-// row, how many tiles, and the TV's place (in 8-pixel cells). The margins
-// are 6 cells: both scores go on the left, six digits each from x 0 to 47
-// (on the right, the last digit would be at the TV's edge).
+// where each piece goes in the column on the right: the tilemap's column,
+// its first row, how many tiles, and the TV's place (in 8-pixel cells).
+// The column is 6 cells, x 200 to 247 (the play field ends at 191, and
+// nothing goes in the screen's last 8 columns): the scores at the top, six
+// digits each, with 1ST and 2ND over them where the arcade has them (two
+// cells in); the lives below, two to a line; and SCENE, then its dots and
+// number, at the bottom.
 static const struct { uint8_t col, row, n, tx, ty; } s_hud[] = {
-    {26, 7, 3, 3, 2},    {25, 5, 6, 0, 3},    // 1ST, and player 1's score
-    {26, 22, 3, 3, 5},   {25, 20, 6, 0, 6},   // 2ND, and player 2's
-    {1, 5, 4, 2, 20},    {1, 9, 4, 2, 21},    {1, 13, 4, 2, 22},   // the lives, two to a line
-    {1, 18, 5, 26, 21},  {1, 23, 5, 26, 22},  // SCENE, then its dots and number
+    {26, 7, 3, 27, 2},   {25, 5, 6, 25, 3},   // 1ST, and player 1's score
+    {26, 22, 3, 27, 5},  {25, 20, 6, 25, 6},  // 2ND, and player 2's
+    {1, 5, 4, 26, 17},   {1, 9, 4, 26, 18},   {1, 13, 4, 26, 19},  // the lives, two to a line
+    {1, 18, 5, 25, 21},  {1, 23, 5, 25, 22},  // SCENE, then its dots and number
 };
+// EXTRA, under the scores: the letters the player up has (v->extra, the
+// board's DC_EXTRA) bright, the rest dim, in the arcade's own letters (its
+// high score table's: pen 15 on nothing). The arcade has them as flags on
+// the poles above the castle, which the play field doesn't show.
+static const uint16_t s_extra_code[5] = {0x045, 0x058, 0x054, 0x052, 0x041};   // E X T R A
+#define EXTRA_TX 25
+#define EXTRA_TY 9
+#define EXTRA_LIT 15                    // white
+#define EXTRA_DIM 4                     // dark blue (the TMS9918 has no dark grey)
+
+#ifdef DCP_TEST
+uint8_t dcp_hud_px[ARC_H][ARC_W - DCP_HUD_X];
+#endif
 
 static void draw_hud(arc_screen_t *s, const dcv_state_t *v) {
     uint32_t bands = 0;
@@ -195,20 +258,36 @@ static void draw_hud(arc_screen_t *s, const dcv_state_t *v) {
         for (int i = 0; i < s_hud[h].n; i++) {
             const int col = s_hud[h].col, row = s_hud[h].row + i, t = row * 32 + col;
             const uint8_t colour = v->colour_ram[t] & 0x1f;
-            const int code = v->video_ram[t] + ((v->colour_ram[t] & 0x20) << 3);
-            const bool glyph = !v->flip && hud_cell(col, row, colour) && !(code == WALL && colour == 0x11);
+            const int code = tile_code(v, t);
+            const bool glyph = s_hud_on && code != WALL;
             const unsigned tx = s_hud[h].tx + (unsigned)i, ty = s_hud[h].ty;
             for (int y = 0; y < 8; y++) {
                 uint8_t c[8];
                 for (int x = 0; x < 8; x++) {
                     const int p = tile_pen(code, y, x) & 7;
-                    // the wall's pens behind the letters and lives (4 and 7 of colour 0x11) black
-                    c[x] = !glyph || (colour == 0x11 && (p == 4 || p == 7)) ? ARC_BLACK : dcp_tms[colour << 3 | p];
+                    // the wall's pens behind the letters and lives (4 and 7 of the castle's colour) black
+                    c[x] = !glyph || (colour == s_castle && (p == 4 || p == 7)) ? ARC_BLACK : dcp_tms[colour << 3 | p];
                 }
                 arc_screen_span(s, ty * 256 + tx * 8 + (unsigned)y, c);
+#ifdef DCP_TEST
+                memcpy(&dcp_hud_px[ty * 8 + (unsigned)y][tx * 8 - DCP_HUD_X], c, 8);
+#endif
             }
             bands |= 1u << ty;
         }
+    for (int i = 0; i < 5; i++) {
+        const uint8_t ink = !s_hud_on ? ARC_BLACK : v->extra & (0x80 >> i) ? EXTRA_LIT : EXTRA_DIM;
+        const unsigned tx = EXTRA_TX + (unsigned)i;
+        for (int y = 0; y < 8; y++) {
+            uint8_t c[8];
+            for (int x = 0; x < 8; x++) c[x] = tile_pen(s_extra_code[i], y, x) == 15 ? ink : ARC_BLACK;
+            arc_screen_span(s, EXTRA_TY * 256 + tx * 8 + (unsigned)y, c);
+#ifdef DCP_TEST
+            memcpy(&dcp_hud_px[EXTRA_TY * 8 + y][tx * 8 - DCP_HUD_X], c, 8);
+#endif
+        }
+    }
+    bands |= 1u << EXTRA_TY;
     for (unsigned b = 0; b < BANDS; b++)
         if (bands & 1u << b) arc_screen_band(s, b);
 }
@@ -224,9 +303,9 @@ static DCP_HOT void draw_tiles(const dcv_state_t *v, int strip) {
         const int t = row * 32 + col;
         uint8_t colour = v->colour_ram[t] & 0x1f;
         int code = v->video_ram[t] + ((v->colour_ram[t] & 0x20) << 3);
-        if (!flip && hud_cell(col, row, colour)) {  // the HUD goes in the margins: wall in its place
+        if (s_hud_on && hud_place(col, row)) {  // the HUD goes in the column: the wall in its place
             code = WALL;
-            colour = 0x11;
+            colour = s_castle;
         }
         const uint32_t base = (uint32_t)(colour << 3) * 0x01010101u;
         if (!flip) {
@@ -336,27 +415,27 @@ static inline void mark_sprite(uint8_t *strips, uint8_t (*xr)[2], const uint8_t 
 }
 
 // ---- the characters ---------------------------------------------------------------------
-// A character's 16 x 16 to 13 x 14: of each pair the field's scaling makes
-// one (columns 2-3, 8-9 and 14-15 of each 6 to 5; lines 4-5 and 13-14 of
-// 9 to 8), the first, as scalen's does when neither stands out. At a
-// column that's a multiple of 6 and a line that's a multiple of 9 (in the
-// play field) its pixels land where the bitmap's scaling puts them.
-const uint8_t dcp_cpick[DCP_CW] = {0, 1, 2, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14};
-const uint8_t dcp_rpick[DCP_CH] = {0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 15};
+// A character's 16 x 16 to DCP_CW x DCP_CH: of each pair the field's
+// scaling makes one, the first, as scalen's does when neither stands out
+// (dcp_init's, from s_cols and s_rows: with all 192 columns and 208 lines
+// to 192, 16 x 15, lines 6-7 of each 13 made one). At a place in step with
+// the scaling (any column here, and a play field line that's a multiple of
+// 13) its pixels land where the bitmap's scaling puts them. (dcp_cpick,
+// dcp_rpick: at the top, as dcp_init makes them.)
 
 // the TV column of the picture's column X, and the TV line of the play
 // field's line r, as the bitmap's scaling has them (past the edges: its
-// steps of 6 to 5 and 9 to 8 carried on)
+// steps carried on, those after the sky's above it too)
 int dcp_tv_col(int X) {
     int k = 0;
-    for (; X < 0; X += 6) k -= 5;
-    for (; X >= DCP_W; X -= 6) k += 5;
+    for (; X < 0; X += s_cper[0]) k -= s_cper[1];
+    for (; X >= DCP_W; X -= s_cper[0]) k += s_cper[1];
     return k + s_kof[X];
 }
 int dcp_tv_line(int r) {
     int k = 0;
-    for (; r < 0; r += 9) k -= 8;
-    for (; r >= DCP_FIELD_H; r -= 9) k += 8;
+    for (; r < 0; r += s_rper[0]) k -= s_rper[1];
+    for (; r >= DCP_FIELD_H; r -= s_rper[0]) k += s_rper[1];
     return k + s_lof[r];
 }
 
@@ -370,8 +449,7 @@ static inline uint8_t rev8(uint8_t b) {
 static inline uint8_t tiles_fg(const dcv_state_t *v, int X8, int Y) {
     if (!v->flip) {
         const int col = 30 - (Y >> 3), row = 4 + X8, t = row * 32 + col;
-        int code = v->video_ram[t] + ((v->colour_ram[t] & 0x20) << 3);
-        if (hud_cell(col, row, v->colour_ram[t] & 0x1f)) code = WALL;
+        const int code = s_hud_on && hud_place(col, row) ? WALL : tile_code(v, t);
         return tile_fg(s_tile[code][Y & 7]);
     }
     const int col = (Y >> 3) + 1, row = 27 - X8, t = row * 32 + col;
@@ -399,7 +477,7 @@ static inline bool on_field(int X0, int Y0) {
     return X0 > -16 && X0 < DCP_W && Y0 + 15 >= DCP_FIELD_Y0 && Y0 < DCP_FIELD_Y0 + DCP_FIELD_H;
 }
 
-// Character i: its place, the pixels of its 13 x 14 the arcade shows (its
+// Character i: its place, the pixels of its DCP_CW x DCP_CH the arcade shows (its
 // pens 8-14 with no tile's pen 8-15 and no later entry's pen 8-15 in
 // front, in the play field) and their pens, its colours (kept while its
 // code and colour are the same), and the sprites it would take (c->want).
@@ -458,7 +536,7 @@ static DCP_SMALL void char_make(const dcv_state_t *v, int i) {
         later[nl].dx = (int16_t)dx, later[nl].Y2 = (int16_t)Y2, later[nl].fx = fx2, later[nl].fy = fy2;
         nl++;
     }
-    // its 13 x 14 on the TV, in the play field
+    // its DCP_CW x DCP_CH on the TV, in the play field
     c->tvx = (int16_t)(DCP_TV_X + dcp_tv_col(X0));
     c->tvy = (int16_t)dcp_tv_line(Y0 - DCP_FIELD_Y0);
     uint16_t cols = (uint16_t)((1u << DCP_CW) - 1);
@@ -691,8 +769,14 @@ static DCP_HOT __attribute__((noinline)) void make_run(arc_screen_t *s, int b, i
 
 DCP_HOT void dcp_picture(arc_screen_t *s, const dcv_state_t *v) {
     uint8_t strips[STRIPS], xr[STRIPS][2];     // the strips changed, and their columns changed
-    uint32_t need[BANDS];                       // each band's 8-pixel places to make (bit j: TV x 48 + 8 j)
-    const bool all = s_all || v->flip || s_last.flip;  // (the flip turns it all round: drawn whole)
+    uint32_t need[BANDS];                       // each band's 8-pixel places to make (bit j: TV x DCP_TV_X + 8 j)
+    // the HUD up or down, or in another colour: the play field's walls in its
+    // places change too, so all of it is drawn again, as at a new scene
+    uint8_t castle = 0;
+    const bool hud_on = hud_up(v, &castle), hud_new = hud_on != s_hud_on || (hud_on && castle != s_castle);
+    s_hud_on = hud_on;
+    s_castle = castle;
+    const bool all = s_all || v->flip || s_last.flip || hud_new;  // (the flip turns it all round: drawn whole)
     bool hud = all;
     memset(need, 0, sizeof need);
     if (s_chr) chars_make(v);
@@ -722,6 +806,7 @@ DCP_HOT void dcp_picture(arc_screen_t *s, const dcv_state_t *v) {
                 mark_sprite(strips, xr, s_last.sprite_ram + k * 4);
             }
         if (s_chr) chars_marks(v, strips, xr, need);
+        if (v->extra != s_last.extra) hud = true;
     }
     // the TV's bands that read a strip that changed, and the places of the
     // characters' colours: their strips drawn (each once a picture), then
@@ -764,16 +849,6 @@ DCP_HOT void dcp_picture(arc_screen_t *s, const dcv_state_t *v) {
 
 // ---- the Mac tests ----------------------------------------------------------------------
 #ifdef DCP_TEST
-void dcp_hud_walled(const dcv_state_t *v, dcv_state_t *out) {
-    *out = *v;
-    if (v->flip) return;
-    for (int t = 0; t < 0x400; t++)
-        if (hud_cell(t & 31, t >> 5, v->colour_ram[t] & 0x1f) && (t >> 5) >= 4 && (t >> 5) <= 27) {
-            out->video_ram[t] = WALL & 0xff;
-            out->colour_ram[t] = (uint8_t)((v->colour_ram[t] & 0xc0) | 0x11 | ((WALL >> 8) << 5));
-        }
-}
-
 void dcp_portrait_full(const dcv_state_t *v, uint8_t *out, uint8_t *pens) {
     // dcvideo.c's picture, turned
     dcv_draw(v, pens);

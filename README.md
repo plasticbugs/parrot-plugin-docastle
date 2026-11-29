@@ -21,7 +21,7 @@ Universal's 1983 arcade game, played from your own MAME ROM set.
 
 ## The picture
 
-The arcade's screen stands up, so the play field is scaled to three quarters in the middle of the TV. The scores, lives and scene number are at the sides at their own size.
+The arcade's screen stands up, so the play field sits on the left at its full width, squeezed a little to fit the TV's height. The scores, EXTRA, lives and scene number are in a column on the right at their own size. The top of the sky above the castle isn't shown.
 
 ## Credits
 
@@ -42,7 +42,9 @@ The board is MAME 0.288's docastle driver in C: the main and sub Z80s at 4 MHz w
 
 Each list runs the board for the list's time (`src/dcgame.c`), draws the picture from the last VBLANK (`src/dcpic.c`) and makes the sound as samples. Only the parts of the TV picture that changed are made again.
 
-The characters (the board's sprite entries 100 to 127: Mr. Do, his hammer, the unicorns and the letter monsters) are the console's 16x16 sprites (the kit's `lib/arcade`). Each is scaled by itself to 13 x 14 and takes its most common colour. Its other colours go into the picture under it. A character whose second colour is far from its first (Mr. Do's white, a letter monster's yellow, but not a unicorn's lighter red) gets a second sprite for it where the line has room. No more than 4 go on a TV line: Mr. Do first, then those that had sprites in the last picture, then the board's order. A character with no room is drawn into the picture.
+The arcade draws its scores, lives and scene number in tiles at the play field's edges, which the plugin finds by their places and codes and moves to the column on the right, with the castle's wall in their places. The arcade shows EXTRA as flags above the castle, in the part of the sky that's cut, so the column shows it from the board's RAM instead (`$811A`, the letters the player up has).
+
+The characters (the board's sprite entries 100 to 127: Mr. Do, his hammer, the unicorns and the letter monsters) are the console's 16x16 sprites (the kit's `lib/arcade`). Each is scaled by itself to 16 x 15 and takes its most common colour. Its other colours go into the picture under it. A character whose second colour is far from its first (Mr. Do's white, a letter monster's yellow, but not a unicorn's lighter red) gets a second sprite for it where the line has room. No more than 4 go on a TV line: Mr. Do first, then those that had sprites in the last picture, then the board's order. A character with no room is drawn into the picture.
 
 The menu's note reads like `DOCASTLE 60/s 0 late 12.3ms`: the pictures made in the last second, the lists the console had to run again, and the longest list's work.
 
