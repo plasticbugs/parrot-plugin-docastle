@@ -180,10 +180,18 @@ int main(void) {
         send(n);
         if (time_us_32() - t_note >= 1000000) {
             static char note[48];
-            // (the menu shows 32 characters of it)
+            // (the menu shows 32 characters of it. GCC sees that huge numbers would cut it
+            // short: they don't come here)
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-truncation"
+#endif
             snprintf(note, sizeof note, "DOCASTLE %lu/s %lu late %lu.%lums", (unsigned long)(dcg_run.pictures - pics),
                      (unsigned long)arc_late(&late, cvf_frames(), cvf_waiting()), (unsigned long)(worst / 1000),
                      (unsigned long)(worst % 1000 / 100));
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
             cvf_note(note);
             pics = dcg_run.pictures;
             worst = 0;

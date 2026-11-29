@@ -152,7 +152,7 @@ static inline void span_want(arc_screen_t *s, unsigned a, const uint8_t *c) {
 // go (its copy a byte the heal forgot, ~what was wanted, or one the
 // console had before) that comes to be wanted as its copy has it goes
 // anyway: the copy may not be what the console has.
-ARC_HOT __attribute__((noinline)) void arc_screen_span(arc_screen_t *s, unsigned a, const uint8_t *c) {
+ARC_HOT __attribute__((noinline)) void arc_screen_span(arc_screen_t *s, unsigned a, const uint8_t c[8]) {
     const uint8_t was = s->want_pat[a], vp = s->vram_pat[a];
     span_want(s, a, c);
     if (was != vp && s->want_pat[a] == vp) s->vram_pat[a] = (uint8_t)~vp;
