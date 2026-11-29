@@ -1,11 +1,12 @@
-The play field now uses the arcade's full width, and the scores, lives and scene number have moved to a column on the right. EXTRA is there too, under the scores. The letters you have are white and the rest are dark blue. A little more of the sky above the castle is cut. In some scenes the scores and lives used to go missing, and now they show in every scene.
+The first release.
 
-Mr. Do and the monsters are now the console's own sprites, so they stay sharp over the castle's walls. Where more than four share a line, the rest are drawn into the picture as before.
+- Mr. Do's Castle from your own MAME 0.288 set. Put `docastle.zip` in `/DOCASTLE` on the card and the plugin in `/PLUGINS/ARCADE`.
+- The board runs as MAME runs it, with its four sound chips. One or two players take turns, with the console's controllers or a USB pad on a powered hub.
+- The play field is on the left at the arcade's full width, squeezed a little to fit the TV. The scores, EXTRA, lives and scene number are in a column on the right.
+- Mr. Do and the monsters are the console's sprites. When more than four share a line, the rest are drawn into the picture.
+- The picture changes up to 60 times a second, and about 45 in busy play. The game always runs at full speed.
+- It runs the cart at 200 MHz.
 
-A few pixels of the picture could stay in the wrong colours for a few seconds after the cart put a misread right. They don't anymore.
+It's made with MAME 0.288's docastle driver and chips (BSD 3-Clause), the Parrot Cart plugin template and SDK (MIT), TinyUSB (MIT) and the Raspberry Pi Pico SDK (BSD 3-Clause). The README and THIRD-PARTY.md have the full credits. The plugin has no ROMs in it.
 
-The play field is bigger: 160 pixels wide instead of 144. To make room, the top of the sky above the castle is no longer shown.
-
-Stray lines and blocks in the picture now go away by themselves. The cart sends the screen's settings, names and picture again a little at a time, so anything the console read wrong is put right within a few seconds.
-
-In busy play the picture changes about 45 times a second instead of 60. The game itself still runs at full speed.
+Source: https://github.com/plasticbugs/parrot-plugin-docastle/tree/v0.1.4

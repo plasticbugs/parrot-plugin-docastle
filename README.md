@@ -21,7 +21,7 @@ Universal's 1983 arcade game, played from your own MAME ROM set.
 
 ## The picture
 
-The arcade's screen stands up, so the play field sits on the left at its full width, squeezed a little to fit the TV's height. The scores, EXTRA, lives and scene number are in a column on the right at their own size. The top of the sky above the castle isn't shown.
+The arcade's screen stands up, so the play field sits on the left at its full width, squeezed a little to fit the TV's height. The scores, EXTRA, lives and scene number are in a column on the right at full size. The top of the sky above the castle isn't shown.
 
 ## Credits
 
@@ -29,6 +29,8 @@ The arcade's screen stands up, so the play field sits on the left at its full wi
 - Parrot Cart plugin template and SDK, by the Parrot Cart contributors, MIT: <https://github.com/plasticbugs/parrot-plugin-template>
 - TinyUSB, by Ha Thach and contributors, MIT: <https://github.com/hathach/tinyusb>
 - Raspberry Pi Pico SDK, BSD 3-Clause: <https://github.com/raspberrypi/pico-sdk>
+
+Mr. Do's Castle is a trademark of its owner. The plugin has none of its ROMs and needs your own.
 
 ## License
 
