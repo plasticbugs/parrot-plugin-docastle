@@ -90,6 +90,77 @@ static inline int arc_run_picture(arc_run_t *r, bool busy) {
     return r->cur;
 }
 
+// ---- a picture drawn a part at a time -----------------------------------------------------
+// A picture too dear for one list (Galaga's power-on test cost 18 ms a
+// list drawn whole, 40 at worst) can be drawn over several, a part at a
+// time, all from the same VBLANK's state. Each list draws the next parts
+// while its time so far and what each part took the last time fit in the
+// budget, and one part anyway after `stuck` lists that drew none. A new
+// picture starts only when the last one's parts are all drawn.
+//
+//   arc_parts_t parts;
+//   arc_parts_start(&parts, 1 + 8, 13000, 4);      // the status rows, then 8 chunks; 13 ms of 16.77
+//   ... a list (t0: its start, by the plugin's clock):
+//   if (arc_parts_idle(&parts)) {
+//       const int k = arc_run_picture(&run, busy);
+//       if (k >= 0) { drawing = keep[k]; arc_parts_begin(&parts); }
+//   } else arc_run_wait(&run);
+//   while (arc_parts_next(&parts, t0, now_us())) {
+//       draw_part(&drawing, parts.next);
+//       if (arc_parts_done(&parts, now_us())) arc_screen_done(&screen);   // the picture's last part
+//   }
+//
+// The clock is the plugin's own (time_us_32() on the cart, bench_us() in a
+// bench: docs/testing.md, "A plugin that times itself"). In the Mac's
+// models each read of time_us_32() moves the clock on 100 us, so there a
+// list draws fewer parts and the stuck rule makes sure of one.
+#define ARC_PARTS_MAX 32
+typedef struct {
+    uint8_t n;                          // parts in a picture
+    uint8_t next;                       // the next to draw; n: none in hand
+    uint8_t stuck, stuck_max;           // lists in a row that drew none, and how many before one anyway
+    bool drew;                          // this list drew a part
+    uint32_t budget_us;                 // of the list's time, from its start
+    uint32_t started;                   // when the part being drawn started
+    uint32_t us[ARC_PARTS_MAX];         // what each part took the last time
+    uint32_t drawn;                     // parts drawn
+} arc_parts_t;
+static inline void arc_parts_start(arc_parts_t *p, int n, uint32_t budget_us, int stuck_max) {
+    *p = (arc_parts_t){0};
+    p->n = (uint8_t)(n < 1 ? 1 : n > ARC_PARTS_MAX ? ARC_PARTS_MAX : n);
+    p->next = p->n;
+    p->stuck_max = (uint8_t)stuck_max;
+    p->budget_us = budget_us;
+    for (int i = 0; i < ARC_PARTS_MAX; i++) p->us[i] = 2000;    // (till each is timed)
+}
+static inline bool arc_parts_idle(const arc_parts_t *p) { return p->next >= p->n; }
+static inline void arc_parts_begin(arc_parts_t *p) { p->next = 0; }
+// true: draw part p->next now (t0: the list's start, now: the clock); false
+// ends the list's drawing
+static inline bool arc_parts_next(arc_parts_t *p, uint32_t t0, uint32_t now) {
+    const bool go = p->next < p->n &&
+                    ((uint32_t)(now - t0) + p->us[p->next] <= p->budget_us || (!p->drew && p->stuck >= p->stuck_max));
+    if (go) {
+        p->started = now;
+    } else {
+        p->stuck = p->drew || p->next >= p->n ? 0 : (uint8_t)(p->stuck + (p->stuck < 255));
+        p->drew = false;
+    }
+    return go;
+}
+// the part is drawn (now: the clock); true if it was the picture's last
+static inline bool arc_parts_done(arc_parts_t *p, uint32_t now) {
+    p->us[p->next] = now - p->started;
+    p->drew = true;
+    p->drawn++;
+    return ++p->next == p->n;
+}
+// a list that made no picture because one is still being drawn, counted
+// as arc_run_picture counts a list
+static inline void arc_run_wait(arc_run_t *r) {
+    if (r->since < 255) r->since++;
+}
+
 // ---- lists the console ran again ---------------------------------------------------------
 // When the next list isn't there in time, the console runs the last one
 // again and its sound repeats: a "late" list. The SDK has no count of

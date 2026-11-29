@@ -102,6 +102,82 @@ where the zip ends in it, and `arc_roms_take_mem()` reads the ROMs from
 it as `arc_roms_load()` does from the card (`docs/testing.md`, "Fast
 enough on the cart").
 
+## When the picture costs too much
+
+Three helpers from the Galaga plugin, for a picture that doesn't fit in
+a list's time:
+
+- **Black runs left as they are** (`arc_black_t` in `arcscreen.h`). A bit
+  for each 8-pixel run says it was drawn all black. A run that's black
+  again is left: `arc_black_skip(&bw, a, black)` before
+  `arc_screen_span`. Mark a band only if a run in it was drawn. Galaga's
+  play area is mostly black, and the skip was one of the changes that
+  took its average list from 156% of a list's time to 85% (with the wait
+  loops skipped, the LDIRs taken whole and a faster MB88).
+- **A picture a part at a time** (`arc_parts_t` in `arcrun.h`). The
+  picture is cut into parts (Galaga's: the status rows, then 8 chunks of
+  32 lines), all drawn from the same VBLANK's state. Each list draws the
+  next parts while its time so far and each part's last cost fit in a
+  budget (Galaga's is 13 ms of the 16.77), and one part anyway after a
+  few lists that drew none. A new picture starts only when the last
+  one's parts are done; `arc_run_wait()` counts the lists between.
+  Galaga's power-on test drawn whole cost 18 ms a list on average and 40
+  at worst; in parts, armcount counted no late list.
+- **A cap on pictures.** Pass `busy` to `arc_run_picture()` also when
+  fewer than 2 lists have gone by since the last picture, for 30
+  pictures a second at most. Most games draw at 60, but the console
+  can't take a busy screen's changes that fast, and the time goes to the
+  board instead.
+
+## When the console misreads a byte
+
+Now and then the console reads a byte of a list wrong off the cart's
+bus. A wrong video RAM byte is a stray block. A wrong address byte can
+become a VDP register write: a green border, or a table moved, which
+turns the whole screen to garbage until something writes the register
+again. The lists send the pattern and colour tables again only when the
+picture is still, and never the names, the sprite table's end ($1B00)
+or the registers.
+
+`arc_heal_t` (`arcscreen.h`) sends them a little at a time. Before each
+back-to-back list, `arc_heal_tables()` forgets a few places of the
+tables (32 in Galaga), so they go again with the changes. After it,
+`arc_heal_list()` puts one VDP register (at the frame kernel's value) in
+its blank part and a run of the names and $1B00 in place of two of its
+runs near the start. The register costs 114 cycles and the run 4 bytes
+less (124), so the list's length and its samples move by 10 cycles at
+most (the samples before that run come 114 late). Wait for
+`arc_heal_busy()` instead of `screen.dirty` before a new picture, so the
+places forgotten don't hold the pictures up.
+
+```c
+arc_heal_t heal;
+arc_heal_init(&heal);
+...
+int k = arc_run_picture(&run, arc_heal_busy(&heal, &screen));
+...
+arc_heal_tables(&heal, &screen, 32);
+size_t len = arc_heal_list(&heal, &screen, list, arc_screen_pcm_list(&screen, list, p));
+```
+
+`lib/test.sh` breaks a register, the names, $1B00 and a few table bytes
+in its model of the console. The registers are right again in 8 lists,
+the names and $1B00 in 129 (about 2 seconds) and the tables in 107. In
+busy play it costs Galaga about a fifth of its pictures.
+`tools/mame-heal.sh` tries it on a plugin's own lists in MAME: it breaks
+the console's VDP partway through, makes some lists late, and checks
+that the registers and tables end up as in a clean run.
+
+A plugin that sets a register of its own (`arc_list_reg`) puts its value
+in `heal.regs`, or the heal puts the kernel's back.
+
+## A board model on the Mac
+
+A Mac model of the board that reads its ROMs from a zip in memory
+(`arc_roms_take_mem`) can build `arcroms.c` with `-DARC_ROMS_NO_CARD`.
+That leaves out `arc_roms_load()`, so it needs the SDK's `swzip.c` and
+`-I sdk/firmware/revc/sdk`, but not `cvsd.h`'s file system.
+
 ## The numbers
 
 A list with samples holds `ARC_PCM_N` (100) of them, and its commands
@@ -141,7 +217,10 @@ Parrot Cart contributors' own, under the kit's MIT license.
 - the DAC's bytes;
 - the ROMs from stored and deflated zips, loose files, a wrong CRC-32, a
   file twice, and one too big;
-- the loop's VBLANK slots and the coin switch.
+- the loop's VBLANK slots and the coin switch;
+- the black-run skip, the heal (a broken register, names, $1B00 and
+  table bytes put right, the lists still well-formed and long enough),
+  and the parts' budget and stuck rule.
 
 `test/run.sh arcade` runs `test/arcade` on the console's model and in
 MAME: 162 lists back to back in 3 seconds, none waited for, the same

@@ -24,6 +24,7 @@
 #endif
 
 arc_run_t dcg_run;
+arc_heal_t dcg_heal;
 uint32_t dcg_coins;
 static dcv_state_t s_keep[2];          // the picture's state at the VBLANKs (arcrun.h's slots)
 static arc_coin_t s_coin;
@@ -40,6 +41,7 @@ void dc_on_vblank(void) {
 void dc_on_sn(int chip, uint8_t data, uint64_t tick) { dcs_write(chip, data, tick); }
 
 void dcg_start(const dc_rom_t *rom) {
+    arc_heal_init(&dcg_heal);
     dcp_sprites(rom->sprites);          // (dcp_init has had the tiles: dc_roms_load)
     dcs_init();
     dcs_gain = DC_GAIN;
@@ -73,7 +75,7 @@ const int16_t *dcg_list(arc_screen_t *s, const dcg_keys_t *k) {
     dc_in.buttons = (uint8_t)~((k->fire ? 0x01 : 0) | (k->start1 ? 0x08 : 0) | (k->start2 ? 0x80 : 0));
     dc_in.system = (uint8_t)~(coin ? 0x20 : 0);
     dc_run_to(arc_run_next(&dcg_run), DC_HZ);
-    const int slot = arc_run_picture(&dcg_run, s->dirty);
+    const int slot = arc_run_picture(&dcg_run, arc_heal_busy(&dcg_heal, s));
     if (slot >= 0) dcp_picture(s, &s_keep[slot]);
     static int16_t pcm[ARC_PCM_N];
     dcs_samples(pcm, ARC_PCM_N, 0);

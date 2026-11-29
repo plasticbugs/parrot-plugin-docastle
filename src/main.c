@@ -160,7 +160,10 @@ int main(void) {
         read_keys(&k);
         const uint32_t t0 = time_us_32();
         const int16_t *pcm = dcg_list(&screen, &k);
-        const size_t n = arc_screen_pcm_list(&screen, list, arc_dac_samples(&dac, pcm, ARC_PCM_N));
+        // a byte the console misread is put right (lib/arcade's arc_heal_t):
+        // 32 table places sent again, and a register and names in each list
+        arc_heal_tables(&dcg_heal, &screen, 32);
+        const size_t n = arc_heal_list(&dcg_heal, &screen, list, arc_screen_pcm_list(&screen, list, arc_dac_samples(&dac, pcm, ARC_PCM_N)));
         if (n > sizeof list) stop("A LIST WAS TOO LONG", "", "DOCASTLE: list too long");
         const uint32_t work = time_us_32() - t0;
         if (work > worst) worst = work;

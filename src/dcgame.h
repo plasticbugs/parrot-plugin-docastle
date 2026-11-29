@@ -28,5 +28,6 @@ void dcg_start(const dc_rom_t *rom);
 // goes into s
 const int16_t *dcg_list(arc_screen_t *s, const dcg_keys_t *k);
 
+extern arc_heal_t dcg_heal;              // the lists put right what the console misread (main.c)
 extern arc_run_t dcg_run;               // pictures made, lists that made none
 extern uint32_t dcg_coins;              // coins put in

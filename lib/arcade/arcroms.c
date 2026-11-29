@@ -158,6 +158,7 @@ uint32_t arc_zip_size(const uint8_t *buf, uint32_t max) {
     return 0;
 }
 
+#ifndef ARC_ROMS_NO_CARD
 // ---- from the card -------------------------------------------------------------------
 typedef struct {
     fs_t *fs;
@@ -201,3 +202,4 @@ uint32_t arc_roms_load(fs_t *fs, const char *home, const char *zip, const arc_ro
     if (zip && found != all && fs_find(fs, zip, &e) == FS_OK) found = take_file(fs, &e, roms, n, found, buf, max, tick);
     return found;
 }
+#endif

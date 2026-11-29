@@ -63,7 +63,8 @@ static size_t longest;                  // the longest list's bytes
 static void bench_list(void) {
     player();
     const int16_t *pcm = dcg_list(&screen, &keys);
-    const size_t n = arc_screen_pcm_list(&screen, list, arc_dac_samples(&dac, pcm, ARC_PCM_N));
+    arc_heal_tables(&dcg_heal, &screen, 32);
+    const size_t n = arc_heal_list(&dcg_heal, &screen, list, arc_screen_pcm_list(&screen, list, arc_dac_samples(&dac, pcm, ARC_PCM_N)));
     if (n > longest) longest = n;
 }
 

@@ -92,6 +92,105 @@ size_t arc_screen_plain_list(arc_screen_t *s, uint8_t *out, const uint8_t *psg, 
 // changes between them. Returns its length.
 size_t arc_screen_pcm_list(arc_screen_t *s, uint8_t *out, const arc_pcm_t *p);
 
+// ---- runs left as they are -------------------------------------------------------------
+// Most of a game's picture is black from one picture to the next, and a
+// run drawn black that was drawn black last time comes out the same. With
+// a bit for each 8-pixel run (arc_black_t), skip those. Mark the band
+// only if a run in it was drawn.
+//
+//   static arc_black_t bw;              // arc_black_all(&bw) where the screen is made all black
+//   if (!arc_black_skip(&bw, a, all_black)) { arc_screen_span(s, a, px); drawn = true; }
+//
+// A run written any other way (a message's text) must be forgotten:
+// arc_black_forget(&bw, a). Galaga's play.c tests its pens for 0 before it
+// maps them to colours, so a skipped run costs two loads and a compare.
+typedef struct {
+    uint32_t bit[ARC_BYTES / 32];
+} arc_black_t;
+// true: the run at a is black now and was black when last drawn, so leave it
+static inline bool arc_black_skip(arc_black_t *b, unsigned a, bool black) {
+    uint32_t *const w = &b->bit[a >> 5];
+    const uint32_t m = 1u << (a & 31);
+    if (!black) {
+        *w &= ~m;
+        return false;
+    }
+    if (*w & m) return true;
+    *w |= m;
+    return false;
+}
+static inline void arc_black_forget(arc_black_t *b, unsigned a) { b->bit[a >> 5] &= ~(1u << (a & 31)); }
+static inline void arc_black_all(arc_black_t *b) {
+    for (unsigned i = 0; i < ARC_BYTES / 32; i++) b->bit[i] = 0xFFFFFFFFu;
+}
+
+// ---- putting right what the console misread --------------------------------------------
+// Now and then the console reads a byte of a list wrong off the cart's
+// bus. A wrong video RAM byte is a stray block. A wrong address byte can
+// make a VDP register write: the border's colour, or a table's address,
+// which turns the whole screen to garbage. The lists send the pattern and
+// colour tables again only when the picture is still, and never the names,
+// the sprite table's end ($1B00) or the registers. With arc_heal_t, each
+// back-to-back list also has, in turn:
+//
+//   - `places` bytes of the pattern and colour tables forgotten, so they go
+//     again with the changes (unless the last list sent as many again of
+//     its own, the picture being still);
+//   - one VDP register, at the frame kernel's value, in its blank part,
+//     and a run of the names and $1B00 in place of two of its runs near
+//     the start. The register costs 114 cycles and the run 4 bytes fewer
+//     (124), so the list's length and its samples' times move by 10
+//     cycles at most, and the samples before the first run it replaces
+//     (within the first 3; mostly just the first) come 114 cycles late.
+//     The runs it replaced are forgotten and go with the next lists.
+//
+// So a wrong register is put right within 8 lists, a wrong name or $1B00
+// within about 2 seconds, and a pattern or colour byte within 3 at 32
+// places a list (Galaga's numbers; tools/mame-heal.sh checks a plugin's
+// lists). In busy play it costs Galaga about a fifth of its pictures.
+//
+//   arc_heal_t heal;
+//   arc_heal_init(&heal);
+//   ... a list:
+//   arc_heal_tables(&heal, &screen, 32);
+//   n = arc_heal_list(&heal, &screen, out, arc_screen_pcm_list(&screen, out, samples));
+//   ... next picture: arc_run_picture(&run, arc_heal_busy(&heal, &screen))
+//
+// Only back-to-back lists (arc_screen_pcm_list): a plain list is left as
+// it is. A plugin that sets a register of its own (arc_list_reg) keeps it
+// in heal.regs, or the heal puts the kernel's back.
+typedef struct {
+    uint8_t regs[8];                    // the registers it sends (the frame kernel's, after its start)
+    uint8_t reg;                        // the next one
+    uint16_t at;                        // the next table place to forget
+    uint16_t name;                      // where the names' run got to (768: $1B00)
+    uint32_t refreshed_was;             // stats.refreshed after the last list
+    uint32_t forgot[2];                 // the bands forgotten in this list and the last
+    uint32_t healed;                    // lists that had a register and names
+} arc_heal_t;
+void arc_heal_init(arc_heal_t *h);
+// before the list: `places` bytes of the tables forgotten (0: none)
+void arc_heal_tables(arc_heal_t *h, arc_screen_t *s, int places);
+// after it: the list (n bytes, from arc_screen_pcm_list) with a register
+// and names in it; returns its new length
+size_t arc_heal_list(arc_heal_t *h, arc_screen_t *s, uint8_t *out, size_t n);
+// A plain list (arc_screen_plain_list) with the heal: `places` bytes of
+// the tables forgotten before it, as arc_heal_tables, and in its blank
+// part, after the sound, one VDP register and a run of `names` bytes
+// (1-255) of the names and $1B00. The register and run cost 114 + 106 +
+// 23 a byte cycles of the blank's (32 names: 956, about a sixteenth of
+// it), so a wrong register is put right within 8 lists and the names and
+// $1B00 within 769 / names lists.
+//
+//   n = arc_screen_plain_list_heal(&screen, &heal, out, psg, npsg, 32, 32);
+//   ... next picture: wait while arc_heal_busy(&heal, &screen)
+size_t arc_screen_plain_list_heal(arc_screen_t *s, arc_heal_t *h, uint8_t *out, const uint8_t *psg, int npsg, int places, int names);
+// changes of the picture left to send, the places forgotten aside: what
+// arc_run_picture waits for (screen.dirty would wait for those too)
+static inline bool arc_heal_busy(const arc_heal_t *h, const arc_screen_t *s) {
+    return s->dirty && (s->bands & ~(h->forgot[0] | h->forgot[1]));
+}
+
 // ---- colours -------------------------------------------------------------------------
 // the TMS9918's colours as 0xRRGGBB (lib/tms9918_rgb.h's)
 extern const uint32_t arc_tms_rgb[16];

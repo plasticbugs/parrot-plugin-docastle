@@ -271,7 +271,9 @@ static void names_run(arc_screen_t *s, arc_list_t *l, int n) {
 }
 
 // ---- a plain list ----------------------------------------------------------------------
-size_t arc_screen_plain_list(arc_screen_t *s, uint8_t *out, const uint8_t *psg, int npsg) {
+static void heal_plain(arc_heal_t *h, arc_list_t *l, int names);
+
+static size_t plain_list(arc_screen_t *s, arc_heal_t *h, int names, uint8_t *out, const uint8_t *psg, int npsg) {
     arc_list_t l;
     arc_list_plain(&l, out);
     s->stats.plain_lists++;
@@ -283,8 +285,9 @@ size_t arc_screen_plain_list(arc_screen_t *s, uint8_t *out, const uint8_t *psg, 
         arc_list_end_blank(&l);
         if (npsg > 0) arc_list_psg(&l, psg, npsg);
         if (s->resync-- == 2) return arc_list_end(&l);
-    } else if (npsg > 0) {
-        arc_list_psg(&l, psg, npsg);
+    } else {
+        if (npsg > 0) arc_list_psg(&l, psg, npsg);
+        if (h && s->names_done) heal_plain(h, &l, names);
     }
     while (!s->names_done) {
         const int n = arc_list_room(&l);
@@ -317,6 +320,10 @@ size_t arc_screen_plain_list(arc_screen_t *s, uint8_t *out, const uint8_t *psg, 
     const size_t len = arc_list_end(&l);
     if (l.t > s->stats.t_max) s->stats.t_max = l.t;
     return len;
+}
+
+size_t arc_screen_plain_list(arc_screen_t *s, uint8_t *out, const uint8_t *psg, int npsg) {
+    return plain_list(s, NULL, 0, out, psg, npsg);
 }
 
 // ---- a back-to-back list with samples ----------------------------------------------------
@@ -371,4 +378,127 @@ ARC_HOT size_t arc_screen_pcm_list(arc_screen_t *s, uint8_t *out, const arc_pcm_
     s->resync = 2;
     if (!s->dirty) s->stats.settled++;
     return arc_list_end(&l);
+}
+
+// ---- putting right what the console misread (arcscreen.h) --------------------------------
+void arc_heal_init(arc_heal_t *h) {
+    static const uint8_t kernel[8] = {0x02, 0xE0, 0x06, 0xFF, 0x03, 0x36, 0x07, 0x01};   // gbkernel.asm, after its start
+    memset(h, 0, sizeof *h);
+    memcpy(h->regs, kernel, sizeof kernel);
+}
+
+// byte a of the pattern table, the colour table or both: as if unknown,
+// so the next lists send it (a colour byte of 0 is one these lists never
+// send: their colours are 1-15)
+static void forget(arc_heal_t *h, arc_screen_t *s, unsigned a, bool pat, bool col) {
+    if (col) s->vram_col[a] = 0;
+    if (pat) s->vram_pat[a] = (uint8_t)~s->want_pat[a];
+    s->bands |= 1u << (a >> 8);
+    h->forgot[0] |= 1u << (a >> 8);
+    s->dirty = true;
+}
+
+void arc_heal_tables(arc_heal_t *h, arc_screen_t *s, int places) {
+    h->forgot[1] = h->forgot[0];
+    h->forgot[0] = 0;
+    if (places <= 0 || s->stats.refreshed - h->refreshed_was >= (uint32_t)places) return;
+    for (int b = 0; b < places; b++) {
+        const uint8_t c = s->want_col[h->at];   // (one colour: its pattern byte doesn't show)
+        forget(h, s, h->at, c >> 4 != (c & 15), true);
+        h->at = (uint16_t)(h->at + 1 == ARC_BYTES ? 0 : h->at + 1);
+    }
+}
+
+// the run at r wasn't sent: its bytes go again with the next lists
+static void unsend(arc_heal_t *h, arc_screen_t *s, const uint8_t *r) {
+    const unsigned vram = (unsigned)(r[2] & 0x3f) << 8 | r[1];
+    for (unsigned k = 0; k < r[3]; k++) {
+        const unsigned a = vram + k;
+        if (a < ARC_PATTERNS + ARC_BYTES) forget(h, s, a - ARC_PATTERNS, true, false);   // (ARC_PATTERNS is 0)
+        else if (a >= ARC_COLOURS && a < ARC_COLOURS + ARC_BYTES) forget(h, s, a - ARC_COLOURS, false, true);
+    }
+}
+
+// a run of len (1-255) bytes of the names ($1800-$1AFF: name i at place i
+// in each third) and $1B00 (no sprites) at d, from where the last ended
+static void heal_names(arc_heal_t *h, uint8_t *d, unsigned len) {
+    if (h->name + len > 769) h->name = (uint16_t)(769 - len);
+    const unsigned to = ARC_NAMES + h->name;
+    d[0] = 1;
+    d[1] = (uint8_t)to;
+    d[2] = (uint8_t)(to >> 8 | 0x40);
+    d[3] = (uint8_t)len;
+    for (unsigned k = 0; k < len; k++) d[4 + k] = h->name + k < 768 ? (uint8_t)(h->name + k) : 0xD0;
+    h->name = (uint16_t)(h->name + len);
+    if (h->name >= 769) h->name = 0;
+}
+
+// a plain list's: in its blank part, after the sound, one register and a
+// run of the names and $1B00 (names_done: the names have gone once)
+static void heal_plain(arc_heal_t *h, arc_list_t *l, int names) {
+    arc_list_reg(l, h->reg, h->regs[h->reg]);
+    h->reg = (uint8_t)((h->reg + 1) & 7);
+    if (names > 255) names = 255;
+    if (names > 0) {
+        const unsigned len = (unsigned)names;
+        if (h->name + len > 769) h->name = (uint16_t)(769 - len);
+        uint8_t *d = arc_list_run(l, (uint16_t)(ARC_NAMES + h->name), names);
+        for (unsigned k = 0; k < len; k++) d[k] = h->name + k < 768 ? (uint8_t)(h->name + k) : 0xD0;
+        h->name = (uint16_t)(h->name + len);
+        if (h->name >= 769) h->name = 0;
+    }
+    h->healed++;
+}
+
+size_t arc_screen_plain_list_heal(arc_screen_t *s, arc_heal_t *h, uint8_t *out, const uint8_t *psg, int npsg, int places, int names) {
+    arc_heal_tables(h, s, places);
+    const uint32_t before = s->stats.refreshed;
+    const size_t n = plain_list(s, h, names, out, psg, npsg);
+    h->refreshed_was = before;          // (the next arc_heal_tables: what this list sent again of its own)
+    return n;
+}
+
+size_t arc_heal_list(arc_heal_t *h, arc_screen_t *s, uint8_t *out, size_t n) {
+    enum { RUNS = 2 };
+    const uint32_t refreshed = s->stats.refreshed;
+    // (a back-to-back list's blank part is empty: its first byte ends it)
+    if (n < 2 || out[0] != 0 || !s->names_done) {
+        h->refreshed_was = refreshed;
+        return n;
+    }
+    // the first run of 5 bytes or more in the first 3 gaps between samples,
+    // and the next of 5 or more a gap or more after it
+    size_t at[RUNS], i = 1;
+    int found = 0, samples = 0, gap = -1;
+    while (i + 3 < n && found < RUNS) {
+        if (out[i] == 1) {
+            if (out[i + 3] >= 5 && samples > gap && (found || samples <= 3)) {
+                at[found++] = i;
+                gap = samples;
+            }
+            i += 4u + out[i + 3];
+        } else if (out[i] == 2) {
+            samples++;
+            i += 2u + out[i + 1];
+        } else {
+            break;
+        }
+    }
+    h->refreshed_was = refreshed;
+    if (!found) return n;
+    for (int r = 0; r < found; r++) unsend(h, s, out + at[r]);
+    for (int r = 1; r < found; r++) heal_names(h, out + at[r], out[at[r] + 3]);   // the same length: the same time
+    // the first: the register (3 bytes, 114 cycles) before the blank part's
+    // end, and 4 bytes fewer names in the run's place (124 cycles fewer)
+    const size_t a = at[0];
+    const unsigned m = out[a + 3];
+    memmove(out + 3, out, a);
+    out[0] = 3;
+    out[1] = h->regs[h->reg];
+    out[2] = (uint8_t)(0x80 | h->reg);
+    h->reg = (uint8_t)((h->reg + 1) & 7);
+    heal_names(h, out + a + 3, m - 4);
+    memmove(out + a + 3 + m, out + a + 4 + m, n - (a + 4 + m));
+    h->healed++;
+    return n - 1;
 }

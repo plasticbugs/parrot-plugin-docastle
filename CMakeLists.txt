@@ -47,6 +47,6 @@ cvcart_features(mr_do_s_castle PADS CARD)
 # longest 15.8; at 150 the average is 16.7 and some are late.
 # -DDC_CLOCK=150 builds the 150 MHz one, to compare.
 set(DC_CLOCK 200 CACHE STRING "the plugin's clock, MHz (150 or 200)")
-cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.0 BY "Parrot Cart"
+cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.1 BY "Parrot Cart"
               ICON src/icon.txt README CART-README.md FILE DOCASTLE.CVP
               HOME /DOCASTLE CLOCK ${DC_CLOCK})
