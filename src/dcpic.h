@@ -3,8 +3,13 @@
 //
 // dcpic.h -- Mr. Do's Castle's picture on the console. The arcade's screen
 // is portrait (MAME's ROT270): 192 x 240 once turned. Its play field, the
-// top 232 lines, is scaled to 144 x 192 (lib/scalen: columns by 3/4, lines
-// 232 to 192) in the middle of the TV, at x 56. The scores, 1ST and 2ND,
+// lines above the bottom row from DCP_FIELD_Y0 on (16: the top of the sky
+// not shown), is scaled to 160 x 192 (lib/scalen: columns by 5/6, lines
+// 216 to 192) in the middle of the TV, at x 48. Built with DCP_FIELD_Y0 0
+// and DCP_SKY 20 instead, all of the sky shows (the monsters come in there,
+// and the one with the EXTRA letter waits there), made half as tall, two
+// lines into one, and the rest is scaled evenly to the lines left
+// (CMakeLists.txt's DC_TOP and DC_SKY). The scores, 1ST and 2ND,
 // the lives and SCENE go in the margins at the arcade's own size, and the
 // play field shows the castle's wall where they were.
 //
@@ -21,9 +26,15 @@
 
 #define DCP_W 192                       // the turned picture
 #define DCP_H 240
-#define DCP_FIELD_H 232                 // its play field: the lines above the bottom row
-#define DCP_TV_X 56                     // the play field on the TV: x 56-199, all 192 lines
-#define DCP_TV_W 144
+#ifndef DCP_FIELD_Y0
+#define DCP_FIELD_Y0 16                 // the play field's first line (above it: not shown)
+#endif
+#ifndef DCP_SKY
+#define DCP_SKY 0                       // its first lines made half as tall (even; 0: none)
+#endif
+#define DCP_FIELD_H (232 - DCP_FIELD_Y0) // its lines: down to the bottom row
+#define DCP_TV_X 48                     // the play field on the TV: x 48-207, all 192 lines
+#define DCP_TV_W 160
 
 // The tiles' ROM (16 KB; turned into a table of 16 KB, and not read
 // again) and the palette PROM: the PROM's colours to the console's

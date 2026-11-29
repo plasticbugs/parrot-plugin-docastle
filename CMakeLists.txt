@@ -24,6 +24,11 @@ add_executable(mr_do_s_castle src/main.c src/dcgame.c src/dcroms.c src/dcvideo.c
     ${PARROTCART_DIR}/lib/scalen/scalen.c ${PARROTCART_SDK}/sdk/swzip.c)
 target_include_directories(mr_do_s_castle PRIVATE src src/dcz80)
 target_compile_definitions(mr_do_s_castle PRIVATE Z80_NO_TRACE=1 Z80_COMPACT=1)   # (Z80_COMPACT: 15 KB less, 2% slower; lib/z80/README.md)
+# The play field on the TV (src/dcpic.h): DC_TOP lines cut off the top of
+# the arcade's picture, then DC_SKY lines (the sky) made half as tall.
+set(DC_TOP 16 CACHE STRING "lines cut off the top of the play field (0 or 16)")
+set(DC_SKY 0 CACHE STRING "lines of sky made half as tall (even; 0: none)")
+target_compile_definitions(mr_do_s_castle PRIVATE DCP_FIELD_Y0=${DC_TOP} DCP_SKY=${DC_SKY})
 # the board, its sound and the picture as an emulator's files are built
 # (porting.md, "Memory and the build")
 set_source_files_properties(src/dcboard.c src/dcsound.c src/dcpic.c PROPERTIES COMPILE_OPTIONS "-O3;-fno-data-sections")
@@ -47,6 +52,6 @@ cvcart_features(mr_do_s_castle PADS CARD)
 # longest 15.8; at 150 the average is 16.7 and some are late.
 # -DDC_CLOCK=150 builds the 150 MHz one, to compare.
 set(DC_CLOCK 200 CACHE STRING "the plugin's clock, MHz (150 or 200)")
-cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.1 BY "Parrot Cart"
+cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.2 BY "Parrot Cart"
               ICON src/icon.txt README CART-README.md FILE DOCASTLE.CVP
               HOME /DOCASTLE CLOCK ${DC_CLOCK})

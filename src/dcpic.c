@@ -86,7 +86,15 @@ void dcp_init(const uint8_t *tiles, const uint8_t *prom) {
     dcv_palette(prom);
     for (int i = 0; i < 256; i++) dcp_tms[i] = arc_nearest(dcv_rgb[i], 0);
     scalen_map(&s_cols, DCP_W, DCP_TV_W);
-    scalen_map(&s_rows, DCP_FIELD_H, ARC_H);
+    // the lines: the sky two into one, then the rest spread evenly
+    scalen_map(&s_rows, DCP_FIELD_H - DCP_SKY, ARC_H - DCP_SKY / 2);
+    for (int k = ARC_H - DCP_SKY / 2 - 1; k >= 0; k--) {
+        s_rows.pos[k + DCP_SKY / 2] = (uint16_t)(s_rows.pos[k] + DCP_SKY);
+        s_rows.pair[k + DCP_SKY / 2] = s_rows.pair[k];
+    }
+    for (int k = 0; k < DCP_SKY / 2; k++) s_rows.pos[k] = (uint16_t)(2 * k), s_rows.pair[k] = 1;
+    s_rows.n = DCP_FIELD_H;
+    s_rows.m = ARC_H;
     for (int k = 0; k < DCP_TV_W; k++) {
         s_kof[s_cols.pos[k]] = (uint8_t)k;
         if (s_cols.pair[k]) s_kof[s_cols.pos[k] + 1] = (uint8_t)k;
@@ -102,9 +110,9 @@ void dcp_init(const uint8_t *tiles, const uint8_t *prom) {
             if (a < lo) lo = a;
             if (z > hi) hi = z;
         }
-        s_band_lo[b] = (uint8_t)(lo / 8);
-        s_band_hi[b] = (uint8_t)(hi / 8);
-        // (232 lines to 192: each band reads 2 or 3 strips, so a ring of
+        s_band_lo[b] = (uint8_t)((lo + DCP_FIELD_Y0) / 8);
+        s_band_hi[b] = (uint8_t)((hi + DCP_FIELD_Y0) / 8);
+        // (a band reads 18 lines at most, the sky's: 4 strips, so a ring of
         // 4 never loses one a band still needs)
     }
     s_all = true;
@@ -136,14 +144,14 @@ static inline bool hud_cell(int col, int row, uint8_t colour) {
 #define WALL 0x08a                      // the castle wall's tile, colour 0x11
 
 // where each piece goes in the margins: the tilemap's column, its first
-// row, how many tiles, and the TV's place (in 8-pixel cells). Both scores
-// go on the left, as six digits each end at x 55 (on the right, the last
-// digit would be at the TV's edge).
+// row, how many tiles, and the TV's place (in 8-pixel cells). The margins
+// are 6 cells: both scores go on the left, six digits each from x 0 to 47
+// (on the right, the last digit would be at the TV's edge).
 static const struct { uint8_t col, row, n, tx, ty; } s_hud[] = {
-    {26, 7, 3, 4, 2},    {25, 5, 6, 1, 3},    // 1ST, and player 1's score
-    {26, 22, 3, 4, 5},   {25, 20, 6, 1, 6},   // 2ND, and player 2's
-    {1, 5, 4, 3, 20},    {1, 9, 4, 3, 21},    {1, 13, 4, 3, 22},   // the lives, two to a line
-    {1, 18, 5, 25, 21},  {1, 23, 5, 25, 22},  // SCENE, then its dots and number
+    {26, 7, 3, 3, 2},    {25, 5, 6, 0, 3},    // 1ST, and player 1's score
+    {26, 22, 3, 3, 5},   {25, 20, 6, 0, 6},   // 2ND, and player 2's
+    {1, 5, 4, 2, 20},    {1, 9, 4, 2, 21},    {1, 13, 4, 2, 22},   // the lives, two to a line
+    {1, 18, 5, 26, 21},  {1, 23, 5, 26, 22},  // SCENE, then its dots and number
 };
 
 static void draw_hud(arc_screen_t *s, const dcv_state_t *v) {
@@ -339,12 +347,13 @@ DCP_HOT void dcp_picture(arc_screen_t *s, const dcv_state_t *v) {
         static uint8_t band[8][DCP_TV_W], line[DCP_W];
         for (int y = 0; y < 8; y++) {
             // scalen_row's line, from the ring
-            const int k = b * 8 + y, r = s_rows.pos[k];
-            const uint8_t *u = s_pens[LINE(r)];
+            // (r: the play field's line; the turned picture's is r + DCP_FIELD_Y0)
+            const int k = b * 8 + y, r = s_rows.pos[k], Y = r + DCP_FIELD_Y0;
+            const uint8_t *u = s_pens[LINE(Y)];
             if (s_rows.pair[k]) {
-                const uint8_t *above = r > 0 ? s_pens[LINE(r - 1)] : NULL;
-                const uint8_t *below = r + 2 < DCP_FIELD_H ? s_pens[LINE(r + 2)] : NULL;
-                const uint8_t *v2 = s_pens[LINE(r + 1)];
+                const uint8_t *above = r > 0 ? s_pens[LINE(Y - 1)] : NULL;
+                const uint8_t *below = r + 2 < DCP_FIELD_H ? s_pens[LINE(Y + 2)] : NULL;
+                const uint8_t *v2 = s_pens[LINE(Y + 1)];
                 scalen_pair_row(above ? above + sx0 : NULL, u + sx0, v2 + sx0, below ? below + sx0 : NULL,
                                 sx1 - sx0 + 1, line + sx0);
                 u = line;
@@ -388,6 +397,6 @@ void dcp_portrait_full(const dcv_state_t *v, uint8_t *out, uint8_t *pens) {
 }
 
 void dcp_scaled_full(const uint8_t *turned, uint8_t *out) {
-    scalen(turned, DCP_W, DCP_W, DCP_FIELD_H, &s_cols, &s_rows, 0, ARC_H, out, DCP_TV_W);
+    scalen(turned + DCP_FIELD_Y0 * DCP_W, DCP_W, DCP_W, DCP_FIELD_H, &s_cols, &s_rows, 0, ARC_H, out, DCP_TV_W);
 }
 #endif
