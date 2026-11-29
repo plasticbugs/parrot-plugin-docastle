@@ -27,7 +27,6 @@ typedef struct {
     uint8_t latch;                      // m_shared_latch
     bool main_wait;                     // m_maincpu_wait (a read's first try made)
     bool flip;                          // flip_screen (the LS273's A7)
-    uint8_t prev_ma6;
 } dc_ram_t;
 extern dc_ram_t dc;
 

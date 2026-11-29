@@ -15,7 +15,9 @@ void dcs_init(void);
 // a write to chip 0-3, from stream sample `tick` (2 MHz from power on) on
 void dcs_write(int chip, uint8_t data, uint64_t tick);
 // the next n samples (the cart's rate: ARC_PCM_N in ARC_PCM_PERIOD_T of
-// the console's cycles), the resting level taken off. Sample j covers the
+// the console's cycles), the resting level taken off. Until the game's
+// first write they're silence: MAME's chips start at full volume, a
+// buzz of a third of a second, left out here. Sample j covers the
 // stream from dcs_start + j * DCS_TICKS_PER_SAMPLE.
 void dcs_samples(int16_t *out, int n, uint64_t board_cycle);
 // where the samples start: the board's time (its CPUs' cycles) when the

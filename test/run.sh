@@ -204,13 +204,31 @@ b2b_fails() {
 # Each run fails on any rule the models see (test/host/host.c). After a
 # run's folder, add what your plugin's log must show, as grep -E patterns:
 # its note ('note "Saved"'), PSG bytes ('psg 9F'), MIDI ('midi 90 3C').
+# (Mr. Do's Castle: its Z80, lib/arcade and lib/scalen, as CMakeLists.txt
+# builds it)
+dc_opts="--include dcz80 --define Z80_NO_TRACE=1 --define Z80_COMPACT=1
+    --src ../lib/arcade/arclist.c --src ../lib/arcade/arcdac.c --src ../lib/arcade/arcscreen.c
+    --src ../lib/arcade/arcroms.c --src ../lib/scalen/scalen.c"
 if wanted docastle; then
     PC_END=3000 PC_SCRIPT="500:joy=up+fire 900:joy= 1200:key=5 1500:key= 2000:joy=fire2 2300:joy= 2400:joy2=left+fire 2600:joy2= 2700:key2=3 2900:key2=" \
-        run docastle "$kit/src" 'back to the menu'
+        run docastle "$kit/src" $dc_opts 'back to the menu'
 fi
 if wanted docastle-usb; then
     PC_END=4000 PC_SCRIPT="2000:pad=south+l 2100:lstick=1500,-900 2200:rstick=-2048,2047 2400:pad=east+up 3800:snap=usb" \
-        run docastle-usb "$kit/src" 'usb: the port is a host' 'back to the menu'
+        run docastle-usb "$kit/src" $dc_opts 'usb: the port is a host' 'back to the menu'
+fi
+# the game itself, from your own docastle.zip (MAME's set) on a card:
+# a coin, start, and a little play (DC_ROMS=docastle.zip; without it, skipped)
+if wanted docastle-game; then
+    if [ -n "$DC_ROMS" ] && [ -f "$DC_ROMS" ]; then
+        rm -rf "$out/docastle-card"; mkdir -p "$out/docastle-card/DOCASTLE"
+        cp "$DC_ROMS" "$out/docastle-card/DOCASTLE/docastle.zip"
+        "$kit/tools/mkcard.sh" "$out/docastle-card" "$out/card-docastle.cdr" fat32 mbr >/dev/null
+        PC_CARD=$out/card-docastle.cdr PC_END=14000 PC_SCRIPT="3000:key=* 3200:key= 4500:key=1 4700:key= 7000:joy=left 8000:joy=left+fire 8200:joy=up 9500:joy= 10000:joy=right 11500:joy= 12000:joy=fire 12200:joy=" \
+            run docastle-game "$kit/src" $dc_opts 'note "DOCASTLE [0-9]+/s' 'back to the menu'
+    else
+        echo "docastle-game"; echo "  (skipped: set DC_ROMS to your docastle.zip, MAME's set)"
+    fi
 fi
 # ---- the examples ----
 # (left out with examples/: tools/new-plugin.py --examples keeps them)

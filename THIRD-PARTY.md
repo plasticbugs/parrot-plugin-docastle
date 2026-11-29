@@ -1,13 +1,18 @@
 # What in this repository came from elsewhere
 
-The plugin's code is MIT (`LICENSE`). The plugin template it started from
-(its build files, `lib/`, `test/`, `tools/`, `docs/` and workflows) and
-the copy of the cart's SDK in `sdk/` are by the Parrot Cart contributors,
-under the MIT license below. These parts came from other projects and keep
-their original licenses:
+The plugin's code is BSD 3-Clause (`LICENSE`), as MAME's is: its board,
+sound and picture are MAME 0.288's in C. The plugin template it started
+from (its build files, `lib/`, `test/`, `tools/`, `docs/` and workflows)
+and the copy of the cart's SDK in `sdk/` are by the Parrot Cart
+contributors, under the MIT license below. These parts came from other
+projects and keep their original licenses:
 
 | Where | What | License |
 |---|---|---|
+| `src/dcboard.c`, `src/dcboard.h` | MAME 0.288's docastle driver (`src/mame/universal/docastle.cpp`: Brad Oliver, Nicola Salmoria and others), its HD6845S (`src/devices/video/mc6845.cpp`: Zsolt Vasvari, Couriersud), the screen's VBLANK timing (`src/emu/screen.cpp`: Aaron Giles), the TMS1025 (`src/devices/machine/tms1024.cpp`: hap), the input merger (`src/devices/machine/input_merger.cpp`: Dirk Best) and the SN76489A's READY line, in C | BSD 3-Clause |
+| `src/dcsound.c`, `src/dcsound.h`, `src/dcnoise.h` | MAME 0.288's SN76489A (`src/devices/sound/sn76496.cpp`: Nicola Salmoria and others), in C; `dcnoise.h` is its noise register's shifts, made by `test/dc/mknoise.py` | BSD 3-Clause |
+| `src/dcvideo.c`, `src/dcvideo.h` | MAME 0.288's docastle picture (`docastle.cpp`'s tiles, palette, sprites and screen update: Brad Oliver and others), with drawgfx's priority mask (`src/emu/drawgfx.cpp`: Nicola Salmoria, Aaron Giles), in C | BSD 3-Clause |
+| `src/dcz80/` | the kit's `lib/z80` (MAME 0.288's Z80: Juergen Buchmueller, Andrei I. Holub) with the WAIT line and a read made again, as MAME's has them (`src/dcz80/VENDORED.md`) | BSD 3-Clause (`src/dcz80/LICENSE`) |
 | `sdk/firmware/revc/sdk/tinyusb/` | [TinyUSB](https://github.com/hathach/tinyusb) (Ha Thach and contributors), with the cart's fixes, listed in its `VENDORED.md` | MIT (`sdk/firmware/revc/sdk/tinyusb/LICENSE`) |
 | `sdk/firmware/revc/midihello/tinyusb_fix/hub.c` | TinyUSB 0.18's hub driver with one fix (used only when a plugin builds against the pico-sdk's TinyUSB) | MIT (its header) |
 | `sim/third_party/rtmidi/` | [RtMidi](https://github.com/thestk/rtmidi) 6.1.0 (Gary P. Scavone and contributors), unchanged, listed in its `VENDORED.md`: the simulator's MIDI ports | MIT-style (`sim/third_party/rtmidi/LICENSE`) |

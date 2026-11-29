@@ -15,13 +15,16 @@
 
 // what the picture is made from, kept at a VBLANK
 typedef struct {
-    uint8_t video_ram[0x400], colour_ram[0x400], sprite_ram[0x200];
+    _Alignas(4) uint8_t video_ram[0x400];   // (words: dcpic.c compares them a word at a time)
+    uint8_t colour_ram[0x400], sprite_ram[0x200];
     bool flip;
 } dcv_state_t;
 
 // the graphics ROMs as they are: tiles 16 KB (512 of 8x8, 4 bits a pixel),
 // sprites 32 KB (256 of 16x16), the palette PROM (its first 256 bytes)
 void dcv_init(const uint8_t *tiles, const uint8_t *sprites, const uint8_t *prom);
+// only the palette (dcv_rgb), from the PROM
+void dcv_palette(const uint8_t *prom);
 // a pen's colour: 0xRRGGBB, for pen p (0-255: the PROM's index)
 extern uint32_t dcv_rgb[256];
 // the whole picture: DCV_W x DCV_H pens (the PROM's index), MAME's bitmap

@@ -1,42 +1,65 @@
 # Mr. Do's Castle
 
-Universal's 1983 arcade game Mr. Do's Castle, played from your own MAME ROM set.
+Universal's 1983 arcade game, played from your own MAME ROM set.
 
 ## Controls
 
-- Stick, fire buttons and keypad: shown on the TV and counted as you press them
-- A USB game pad: works like the console's controller. The d-pad or left stick is the stick, B and A are the fire buttons, and X and Y are the keypad's \* and #. Its buttons and sticks show on the TV.
-- RESET, or both fire buttons and \* held for 2 seconds (Select and Start on a USB pad): back to the cart's menu
+- Stick or d-pad: move. The stick has four ways, as on the arcade's.
+- Either fire button: the hammer (any face button on a USB pad)
+- Keypad \* or #: a coin (the pad's minus button)
+- Keypad 1: start a one-player game (the pad's plus button)
+- Keypad 2: start a two-player game
+- Either controller plays. In a two-player game the players take turns, as on the upright cabinet.
+- RESET, or both fire buttons and \* held for 2 seconds: back to the cart's menu
 
 ## What it needs
 
-- For game pads, you need a powered USB hub between them and the cart, because the cart can't power them.
-- Its files go in `/DOCASTLE` on the card.
+- The docastle set from MAME 0.288 (Mr. Do's Castle, set 1), as `docastle.zip` or its 11 files, in `/DOCASTLE` on the card. The screen says which file is missing.
+- The plugin goes in `/PLUGINS/ARCADE` with the other arcade games.
+- It runs the cart at 200 MHz.
+- For a USB game pad, a powered USB hub between it and the cart.
+
+## The picture
+
+The arcade's screen stands up, so the play field is scaled to three quarters in the middle of the TV. The scores, lives and scene number are at the sides at their own size.
 
 ## Credits
 
+- MAME 0.288: the docastle driver (Brad Oliver, Nicola Salmoria and others), the HD6845S, the SN76489A, the TMS1025, the input merger, the screen's timing, the Z80 (Juergen Buchmueller, Andrei I. Holub) and the scheduler (Aaron Giles), BSD 3-Clause: <https://github.com/mamedev/mame>
 - Parrot Cart plugin template and SDK, by the Parrot Cart contributors, MIT: <https://github.com/plasticbugs/parrot-plugin-template>
 - TinyUSB, by Ha Thach and contributors, MIT: <https://github.com/hathach/tinyusb>
 - Raspberry Pi Pico SDK, BSD 3-Clause: <https://github.com/raspberrypi/pico-sdk>
 
-Source: put your repository's address here.
-
 ## License
 
-MIT. See LICENSE. THIRD-PARTY.md lists the parts that came from other projects.
+BSD 3-Clause. See LICENSE, and THIRD-PARTY.md for the parts from other projects.
+
+Source: <https://github.com/plasticbugs/parrot-plugin-docastle>
+
+## How it works
+
+The board is MAME 0.288's docastle driver in C: the main and sub Z80s at 4 MHz with the latch between them, the HD6845S's interrupts, the two TMS1025 input chips and the four SN76489As (`src/dcboard.c`, `src/dcsound.c`). It runs on the kit's `lib/sched` with the timers MAME has, so both CPUs take the same turns as in MAME. The sprite CPU, MAME's third Z80, is left out, since nothing it does reaches the other two.
+
+Each list runs the board for the list's time (`src/dcgame.c`), draws the picture from the last VBLANK (`src/dcpic.c`) and makes the sound as samples. Only the parts of the TV picture that changed are made again.
+
+The menu's note reads like `DOCASTLE 60/s 0 late 12.3ms`: the pictures made in the last second, the lists the console had to run again, and the longest list's work.
 
 ## Building
 
-Your code is in `src/main.c`, where it says YOUR CODE. To build `build/DOCASTLE.CVP`:
-
 ```sh
-cmake -B build -G Ninja \
-  -DPICO_SDK_PATH=$HOME/pico-sdk
+cmake -B build -G Ninja -DPICO_SDK_PATH=$HOME/pico-sdk
 ninja -C build
 ```
 
-- docs/getting-started.md: installing the tools, and using the card
-- docs/features.md: the features and how to use them
-- docs/testing.md: `test/run.sh docastle docastle-usb` tries it on a model of the console
-- docs/simulator.md: `sim/run.sh src` plays it in a window, with sound and controls
-- docs/release-checklist.md: what to check before you tag a release
+That makes `build/DOCASTLE.CVP`. `-DDC_CLOCK=150` builds one for 150 MHz, to compare. It keeps up most of the time, but not in a busy scene.
+
+## Testing
+
+The tests read your own `docastle.zip` from `DC_ROMS`. Nothing from the set is in this repository.
+
+- `sh test/dc/compare.sh random 1 7200` runs the board model and MAME (headless) on the same two minutes of play and compares them frame by frame: both CPUs' registers and RAM, the sprite, video and colour RAM, every write to the latch and the sound chips with its time, and a picture a second. `sweep` instead of `random 1` is a busier game, and `DC_PLAYERS=2` makes a two-player one.
+- `test/dc/build.sh` builds the model alone (`test/dc/dchost.c`). Its `-tvcheck 1` checks the TV picture, made a piece at a time, against the whole one every frame.
+- `test/bench.c` times the lists on the kit's model of the cart's M33 (`tools/armcount`). Its header has the commands.
+- `test/dc/mknoise.py` makes `src/dcnoise.h`, the sound's table for a silent noise channel.
+
+Set `TMPDIR` to a folder of your own first. The kit's `docs/testing.md` has the console tests.

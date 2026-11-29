@@ -17,9 +17,19 @@ set(BUILD_EPOCH 1795910400)
 set(CMAKE_C_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUILD_EPOCH})
 set(CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_COMMAND} -E env SOURCE_DATE_EPOCH=${BUILD_EPOCH})
 
-add_executable(mr_do_s_castle src/main.c)
-parrotcart_frames(mr_do_s_castle CONTROLLER2)   # a whole picture every TV frame: the frame kernel,
-                                  # reading the console's controller 2 too (cvf_input2)
+add_executable(mr_do_s_castle src/main.c src/dcgame.c src/dcroms.c src/dcvideo.c
+    src/dcboard.c src/dcsound.c src/dcpic.c
+    ${PARROTCART_DIR}/lib/arcade/arclist.c ${PARROTCART_DIR}/lib/arcade/arcdac.c
+    ${PARROTCART_DIR}/lib/arcade/arcscreen.c ${PARROTCART_DIR}/lib/arcade/arcroms.c
+    ${PARROTCART_DIR}/lib/scalen/scalen.c ${PARROTCART_SDK}/sdk/swzip.c)
+target_include_directories(mr_do_s_castle PRIVATE src src/dcz80)
+target_compile_definitions(mr_do_s_castle PRIVATE Z80_NO_TRACE=1 Z80_COMPACT=1)   # (Z80_COMPACT: 15 KB less, 2% slower; lib/z80/README.md)
+# the board, its sound and the picture as an emulator's files are built
+# (porting.md, "Memory and the build")
+set_source_files_properties(src/dcboard.c src/dcsound.c src/dcpic.c PROPERTIES COMPILE_OPTIONS "-O3;-fno-data-sections")
+# a list a frame from the frame kernel, back to back with samples, reading
+# the console's controller 2 too (cvf_input2)
+parrotcart_frames(mr_do_s_castle CONTROLLER2 BACK_TO_BACK)
 
 # The features (docs/features.md). Each one links its code, sets up the
 # USB port with only what it needs, and puts its flag in the .CVP's USES:
@@ -29,10 +39,14 @@ parrotcart_frames(mr_do_s_castle CONTROLLER2)   # a whole picture every TV frame
 #   CARD                          the card: files and saves (a plugin with
 #                                 OPENS needs it to read its file)
 # To add one later, add its word here and its code to src/main.c.
-cvcart_features(mr_do_s_castle PADS)
+cvcart_features(mr_do_s_castle PADS CARD)
 
 # The plugin (docs/plugin-rules.md): the ID is yours for good; the version
-# is the release's tag without its v.
+# is the release's tag without its v. At 200 MHz (the SDK's CLOCK.md) a
+# list takes 12.5 ms of its 16.77 on armcount's model (test/bench.c), the
+# longest 15.8; at 150 the average is 16.7 and some are late.
+# -DDC_CLOCK=150 builds the 150 MHz one, to compare.
+set(DC_CLOCK 200 CACHE STRING "the plugin's clock, MHz (150 or 200)")
 cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.0 BY "Parrot Cart"
-              ICON src/icon.txt README README.md FILE DOCASTLE.CVP
-              HOME /DOCASTLE)
+              ICON src/icon.txt README CART-README.md FILE DOCASTLE.CVP
+              HOME /DOCASTLE CLOCK ${DC_CLOCK})

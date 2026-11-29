@@ -13,7 +13,9 @@
 #include <string.h>
 
 #include "../../tools/mame-compare/mame_compare.h"
+#include "arcade/arcscreen.h"
 #include "dcboard.h"
+#include "dcpic.h"
 #include "dcroms.h"
 #include "dcsound.h"
 #include "dcvideo.h"
@@ -29,6 +31,50 @@ static int spr_back = 1;
 static int have_last;
 static int pix_now;
 static uint32_t max_frames;                     // pictures of this VBLANK's state, not the one before
+// the cart's picture (dcpic.c), made at every VBLANK from that VBLANK's state
+static FILE *f_tv;
+static int tv_check;
+static uint32_t tv_bad, tv_made;
+static arc_screen_t tv_screen;
+static void keep(dcv_state_t *v);
+// the play field as the bands dcp_picture made leave it, a band at a time
+static uint8_t tv_pens[ARC_H][DCP_TV_W];
+static void tv_band(int band, int k0, int k1, const uint8_t pens[8][DCP_TV_W]) {
+    for (int y = 0; y < 8; y++) memcpy(&tv_pens[band * 8 + y][k0], &pens[y][k0], (size_t)(k1 - k0));
+}
+static void tv_picture(uint32_t n) {
+    static dcv_state_t v, w;
+    static uint8_t full[DCP_H * DCP_W], want[ARC_H][DCP_TV_W], px[ARC_W * ARC_H];
+    static uint32_t rgb[ARC_W * ARC_H];
+    keep(&v);
+    dcp_picture(&tv_screen, &v);
+    tv_made++;
+    if (tv_check) {
+        // dcvideo.c's picture of the same state, the HUD walled, turned and
+        // scaled whole: the bands made so far must come to it
+        dcp_hud_walled(&v, &w);
+        static uint8_t native[DCV_W * DCV_H];
+        dcp_portrait_full(&w, full, native);
+        dcp_scaled_full(full, &want[0][0]);
+        if (memcmp(want, tv_pens, sizeof want)) {
+            if (tv_bad++ < 8) {
+                int cnt = 0, fx = -1, fy = -1;
+                for (int i = 0; i < ARC_H * DCP_TV_W; i++)
+                    if ((&want[0][0])[i] != (&tv_pens[0][0])[i]) {
+                        if (!cnt) { fx = i % DCP_TV_W; fy = i / DCP_TV_W; }
+                        cnt++;
+                    }
+                fprintf(stderr, "dchost: frame %u: the TV's play field differs: %d pixels, first %d,%d\n", (unsigned)n,
+                        cnt, fx, fy);
+            }
+        }
+    }
+    if (f_tv && pixevery && n % pixevery == 0) {
+        arc_screen_wanted(&tv_screen, px);
+        for (int i = 0; i < ARC_W * ARC_H; i++) rgb[i] = arc_tms_rgb[px[i]];
+        mc_pix(f_tv, n, ARC_W, ARC_H, rgb);
+    }
+}
 
 static void inputs_after(uint32_t n);
 static const char *tap_names[3] = {"sn", "mlatch", "slatch"};
@@ -48,6 +94,7 @@ static void picture(const dcv_state_t *v, uint32_t n) {
     mc_pix(f_pix, n, DCV_VIS_W, DCV_H, rgb);
 }
 
+static void keep(dcv_state_t *v);
 static void keep(dcv_state_t *v) {
     memcpy(v->video_ram, dc.video_ram, sizeof v->video_ram);
     memcpy(v->colour_ram, dc.colour_ram, sizeof v->colour_ram);
@@ -71,6 +118,7 @@ void dc_on_vblank(void) {
             picture(&v, n);
         }
     }
+    if (f_tv || tv_check) tv_picture(n);
     keep(&last);
     keep(&hist[n & 3]);
     have_last = 1;
@@ -109,6 +157,13 @@ static void trace(int cpu) {
     if (!f_tr[cpu] || dc_frames < trace_from || dc_frames > trace_to) return;
     uint16_t r[8];
     dc_regs(cpu, r);
+    static int with_time = -1;
+    if (with_time < 0) with_time = getenv("DCHOST_TRACE_TIME") != NULL;
+    if (with_time) {                    // (the machine time too: DCHOST_TRACE_TIME=1)
+        uint32_t sec;
+        const int64_t as = dc_now_as(&sec);
+        fprintf(f_tr[cpu], "%u.%06lld ", (unsigned)sec, (long long)(as / 1000000000000LL));
+    }
     fprintf(f_tr[cpu], "SP=%04X AF=%04X BC=%04X DE=%04X HL=%04X IX=%04X IY=%04X %04X:\n", r[1], r[2], r[3], r[4], r[5],
             r[6], r[7], r[0]);
 }
@@ -149,6 +204,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(k, "-s16")) f_s16 = fopen(v, "wb");
         else if (!strcmp(k, "-rate")) rate = (uint32_t)atoi(v);
         else if (!strcmp(k, "-shift")) shift = atoi(v);
+        else if (!strcmp(k, "-tv")) { f_tv = fopen(v, "wb"); mc_pix_rot(v, 0, 0, 0); }
+        else if (!strcmp(k, "-tvcheck")) tv_check = atoi(v);
         else { fprintf(stderr, "dchost: %s?\n", k); return 2; }
     }
     if (!zip) { fprintf(stderr, "dchost: -zip docastle.zip\n"); return 2; }
@@ -156,7 +213,8 @@ int main(int argc, char **argv) {
     uint8_t *z = read_file(zip, &zsize);
     if (!z) { perror(zip); return 1; }
     arc_rom_t roms[DC_NROMS];
-    dc_rom_list(&rom, roms);
+    static uint8_t tiles[0x4000];
+    dc_rom_list(&rom, tiles, roms);
     static uint8_t buf[0x10000];
     const uint32_t found = arc_roms_take_mem(z, zsize, roms, DC_NROMS, 0, buf, sizeof buf);
     if (found != ARC_ROMS_ALL(DC_NROMS)) {
@@ -176,7 +234,13 @@ int main(int argc, char **argv) {
     }
 
     max_frames = frames;
-    dcv_init(rom.tiles, rom.sprites, rom.prom);
+    dcv_init(tiles, rom.sprites, rom.prom);
+    if (f_tv || tv_check) {
+        arc_screen_init(&tv_screen);
+        dcp_init(tiles, rom.prom);
+        dcp_sprites(rom.sprites);
+        dcp_band_hook = tv_band;
+    }
     dcs_init();
     if (rate) dcs_rate(rate);
     dcs_shift(shift);
@@ -202,6 +266,10 @@ int main(int argc, char **argv) {
     if (f_pix) fclose(f_pix);
     if (f_taps) fclose(f_taps);
     if (f_s16) fclose(f_s16);
+    if (f_tv) fclose(f_tv);
+    if (f_tv || tv_check)
+        fprintf(stderr, "dchost: %u pictures for the TV, %u lines drawn, %u bands made%s%u differ\n", (unsigned)tv_made,
+                (unsigned)dcp_lines_drawn, (unsigned)dcp_bands_made, tv_check ? ", " : "", (unsigned)tv_bad);
     for (int c = 0; c < 2; c++) if (f_tr[c]) fclose(f_tr[c]);
     return 0;
 }

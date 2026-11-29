@@ -24,6 +24,10 @@ static const uint8_t *s_tiles, *s_sprites;
 void dcv_init(const uint8_t *tiles, const uint8_t *sprites, const uint8_t *prom) {
     s_tiles = tiles;
     s_sprites = sprites;
+    dcv_palette(prom);
+}
+
+void dcv_palette(const uint8_t *prom) {
     for (int i = 0; i < 256; i++) {
         const uint8_t p = prom[i];
         const int r = 0x23 * ((p >> 5) & 1) + 0x4b * ((p >> 6) & 1) + 0x91 * ((p >> 7) & 1);

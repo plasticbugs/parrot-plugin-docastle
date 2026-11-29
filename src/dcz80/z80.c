@@ -5,7 +5,7 @@
 // in C: its registers, the helpers z80.lst calls, device_start,
 // device_reset, execute_set_input and execute_run. The instructions are
 // z80_ops.h, made from z80.lst by z80gen.py. Left out: the variants
-// (NSC800, R800, Z80N, T6A84), the WAIT line, the no-MREQ callback, and
+// (NSC800, R800, Z80N, T6A84), the no-MREQ callback, and
 // the daisy chain (a board can make one with Z80_IRQ_VECTOR and Z80_RETI).
 // The refresh callback is Z80_REFRESH, when the board defines it. From the
 // Time Pilot and Star Trek plugins (Parrot Cart's timeplt and startrek),

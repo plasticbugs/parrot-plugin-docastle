@@ -10,10 +10,12 @@
 // (src/devices/sound/sn76496.cpp, Nicola Salmoria), in C. MAME's license
 // (BSD-3-Clause) applies: see THIRD-PARTY.md.
 //
-// Every timer MAME runs for this board is here, so the scheduler cuts the
-// CPUs' slices where MAME's does: the CRTC's line, display-end, cursor
-// and HSYNC timers, the screen's three, the four READY timers and the
-// sound manager's 50 Hz update.
+// Every timer MAME runs for this board is here: the CRTC's line,
+// display-end, cursor and HSYNC timers (counted, and a timer set only where
+// a slice's end matters: "the HD6845S" below), the screen's three, the four
+// READY timers and the sound manager's 50 Hz update. The main CPU's two
+// wait loops and the sub CPU's one are skipped a slice at a time, and the
+// main CPU's sprite copy (LDIR) made a slice at a time.
 #include "dcboard.h"
 
 #include <string.h>
@@ -64,14 +66,92 @@ static const struct {
 #ifndef Z80_NO_TRACE
 #define Z80_TRACE(cpu) do { void (*t_)(void) = dc_trace[cpu]; if (t_) t_(); } while (0)
 #endif
+// The wait loops (lib/z80's README, "Wait loops") are skipped a slice at a
+// time (idle_init says which). DC_NO_IDLE runs every turn (the Mac tests
+// check both give the same).
+#ifndef DC_NO_IDLE
+static void dc_idle(int cpu, uint16_t pc);
+#define Z80_IDLE_IF(cpu, pc) ((cpu) ? (pc) == 0x0213 : ((pc) == 0x08d0 || (pc) == 0x09b6 || (pc) == 0x0050))
+#define Z80_IDLE(cpu, pc) dc_idle(cpu, pc)
+#endif
 #include "z80.c"
+#ifndef DC_NO_IDLE
+static z80_wait_t s_idle[3];            // main's two loops, the sub's
+static bool s_ldir;                     // the main CPU's LDIR at 0050 (the sprites' copy) is there
+
+// The main CPU's sprite copy (LDIR at 0050, 512 bytes each frame): the
+// turns the slice has room for at once, but its last, as z80_idle_wait
+// takes a loop's (the core's next turn makes the flags, WZ and Q as it
+// would have), from page to page with no handler in between.
+static void dc_ldir(void) {
+    zstate_t *z = zs(MAIN);
+    if (z_exec != MAIN || z->service_attention) return;
+    const unsigned bc = z->bc.w;
+    int k = (z->icount - 1) / 21;
+    if (k > (int)bc - 1) k = (int)bc - 1;      // (BC 0 is 65536: left to the core)
+    if (k <= 0) return;
+    u16 hl = z->hl.w, de = z->de.w;
+    int i = 0;
+    for (; i < k; i++, hl++, de++) {
+        const u8 *rp = z80_rd_page[MAIN][hl >> 8];
+        u8 *wp = z80_wr_page[MAIN][de >> 8];
+        if (!rp || !wp) break;
+        wp[de & 0xff] = rp[hl & 0xff];
+    }
+    z->hl.w = hl;
+    z->de.w = de;
+    z->bc.w = (u16)(bc - (unsigned)i);
+    z->icount -= 21 * i;
+    z->r = (u8)(z->r + 2 * i);
+#ifdef DC_COUNT
+    extern uint32_t dc_count_cb[16];
+    dc_count_cb[1] += (uint32_t)i;
+#endif
+}
+
+static void dc_idle(int cpu, uint16_t pc) {
+    if (pc == 0x0050) {
+        if (!cpu && s_ldir) dc_ldir();
+        return;
+    }
+    z80_idle_wait(cpu, &s_idle[cpu ? 2 : pc == 0x08d0 ? 0 : 1]);
+}
+
+// The loops, if the ROMs have them where docastle set 1 has: the main CPU
+// waiting for an interrupt (EI; JR $: 16 cycles, 2 fetches), and for its
+// VBLANK handler to clear a flag (EI; LD A,(95F2); AND 4; JR NZ: 36, 4);
+// the sub waiting for its interrupts to count to 8 (EI; LD HL,8050;
+// LD A,(HL); CP 8; JR C: 40, 5). Only the CPU's own interrupts change
+// those bytes, and the core takes no turns while one is waiting.
+static void idle_init(void) {
+    static const uint8_t main_loop[] = {0xfb, 0x18, 0xfd};
+    static const uint8_t main_flag[] = {0xfb, 0x3a, 0xf2, 0x95, 0xe6, 0x04, 0x20, 0xf8};
+    static const uint8_t sub_loop[] = {0xfb, 0x21, 0x50, 0x80, 0x7e, 0xfe, 0x08, 0x38, 0xf7};
+    memset(s_idle, 0, sizeof s_idle);
+    for (int i = 0; i < 3; i++) s_idle[i].at = (uint64_t)1 << 63;
+    if (!memcmp(s_main_rom + 0x08d0, main_loop, sizeof main_loop)) s_idle[0].turn = 16, s_idle[0].r = 2;
+    if (!memcmp(s_main_rom + 0x09b6, main_flag, sizeof main_flag)) s_idle[1].turn = 36, s_idle[1].r = 4;
+    if (!memcmp(s_sub_rom + 0x0213, sub_loop, sizeof sub_loop)) s_idle[2].turn = 40, s_idle[2].r = 5;
+    s_ldir = s_main_rom[0x0050] == 0xed && s_main_rom[0x0051] == 0xb0;
+}
+#else
+static void idle_init(void) {}
+#endif
 
 #define SCHED_CPUS 2
+#ifdef DC_COUNT                         // (the bench's counts: test/bench.c)
+uint32_t dc_count_runs, dc_count_cycles, dc_count_cb[16];
+#define DC_CB(n) (dc_count_cb[n]++)
+#define SCHED_RUN(d, n) (dc_count_runs++, dc_count_cycles += (uint32_t)(n), z80_run(d, n))
+#else
+#define DC_CB(n) ((void)0)
 #define SCHED_RUN(d, n) z80_run(d, n)
+#endif
 #define SCHED_ABORT(d) z80_abort(d)
 #define SCHED_DONE(d) z80_done(d)
 #define SCHED_RESET(d) z80_reset(d)
 #define SCHED_TIMERS 48
+#define SCHED_KEEPS 12                  // (the screen's 2, the CRTC's 9)
 #include "sched/sched.c"
 
 // ---- time -------------------------------------------------------------------------------
@@ -111,7 +191,7 @@ static void scr_reset_partial_updates(void) { sched_timer_adjust(scr.t_scan0, sc
 
 static void scr_vblank_end(int p) { (void)p; }
 
-static void scr_vblank_begin(int p) {
+static void scr_vblank_begin(int p) { DC_CB(9);
     (void)p;
     scr.vblank_start = sched_now();
     scr.vblank_end = scr.vblank_start + scr.vblank_period;
@@ -126,7 +206,7 @@ static void scr_vblank_begin(int p) {
     }
 }
 
-static void scr_scan0(int p) {
+static void scr_scan0(int p) { DC_CB(10);
     (void)p;
     scr_reset_partial_updates();
 }
@@ -156,23 +236,57 @@ static void scr_reset_origin(void) {   // reset_origin(0, 0)
 }
 
 // ---- the HD6845S ------------------------------------------------------------------------
+// MAME's mc6845 has a timer at each line's start, and more in the line for
+// DE, the cursor and HSYNC's two edges: four a line here, and each one ends
+// both CPUs' timeslices (some 1,000 slices a list, most of the board's
+// time on the cart). Only a few of them do anything the CPUs see: a line's
+// start that changes VSYNC (the main CPU's IRQ) or starts a frame (the
+// screen's origin), and an HSYNC whose MA6 rises (the sub CPU's IRQ,
+// docastle_tint). DE and the cursor go nowhere.
+//
+// So the CRTC's events are counted here as MAME's timers count them, and
+// one timer is set: for the next event that does something, or, from
+// VSYNC until the CPUs have talked (the main CPU's NMI to the sub, some
+// 2.8 ms after VSYNC, the latch's bytes each way, and 100 us more), for
+// the next event of any kind. Through the talk, then, every slice ends
+// where MAME's does, from a slice's end both share, so the CPUs take
+// turns as in MAME (who waits for whom, and for how long). The rest of
+// the frame, where a slice ends changes nothing either CPU does: neither
+// sees the other but through the latch and the NMI.
 #define CCLK_AS 1628001628001LL         // HZ_TO_ATTOSECONDS(9.828 MHz / 16)
 static inline sched_time_t cclks(uint32_t n) { return (sched_time_t)n * CCLK_AS; }
+
+typedef struct {                        // the counters, and the times of the next events
+    uint8_t raster, line, adjust_counter, adjust_active, vsync_ff, vsync_width_counter;
+    bool line_enable, vsync, hsync, cursor_state;
+    uint8_t prev_ma6, hs_chars, blink_count;
+    uint16_t line_address;
+    sched_time_t line_at;               // the next line's start (the line timer)
+    sched_time_t line_start;            // this line's
+    sched_time_t hs_at, hs_off_at;      // HSYNC's next rise and fall (SCHED_NEVER: none)
+    sched_time_t de_at, cur_at, cur_off_at;     // DE's fall, the cursor's rise and fall
+} crtc_run_t;
 
 static struct {
     uint8_t addr;
     uint8_t htotal, hdisp, hsync_pos, sync_width, vtotal, vadj, vdisp, vsync_pos, mode, max_ras, cur_start, cur_end;
     uint16_t disp_start, cursor_addr;
     uint16_t hpix_total, vpix_total, max_vis_x, max_vis_y, hsync_on, hsync_off, vsync_on, vsync_off;
-    bool valid;
-    uint8_t raster, line, adjust_counter, adjust_active, vsync_ff, vsync_width_counter;
-    bool line_enable;
-    uint16_t line_address;
-    uint8_t blink_count;
-    bool cursor_state;
-    bool de, hsync, vsync, cur;
-    int t_line, t_de_off, t_cur_on, t_cur_off, t_hs_on, t_hs_off;
+    bool valid, running;
+    crtc_run_t r;
+    int t_event;
+    sched_time_t armed_at;              // t_event's time (SCHED_NEVER: not set)
+    sched_time_t full_until;            // every event a timer until then (the latch in use)
+    bool main_waiting;                  // the main CPU's WAIT held (every event a timer)
+    bool talk_due;                      // from VSYNC to the main CPU's NMI to the sub (every event a timer)
+    bool ahead_ok;                      // t_event is set for the event `ahead` comes from:
+    int ahead_ev;                       // what it does,
+    crtc_run_t ahead;                   // and the counters after it (as crtc_arm found them),
+    uint32_t ahead_epoch;               // in this second's times (sched_keep doesn't move them)
 } crtc;
+
+static void crtc_arm(void);
+static void crtc_catch_up(void);
 
 static void crtc_recompute(void) {
     const uint16_t char_height = (uint16_t)(crtc.max_ras + 1);     // (non-interlace: noninterlace_adjust 1)
@@ -208,11 +322,20 @@ static void crtc_recompute(void) {
         crtc.hsync_off = hsync_off;
         crtc.vsync_on = vsync_on;
         crtc.vsync_off = vsync_off;
-        if (!sched_timer_enabled(crtc.t_line) && crtc.valid) sched_timer_adjust(crtc.t_line, cclks(crtc.htotal + 1u), 0, SCHED_NEVER);
     }
 }
 
+// the line timer's first start (MAME: when it isn't running and the
+// registers are valid)
+static void crtc_maybe_start(void) {
+    if (crtc.running || !crtc.valid) return;
+    crtc.running = true;
+    crtc.r.line_at = sched_now() + cclks(crtc.htotal + 1u);
+    crtc.r.hs_at = SCHED_NEVER;
+}
+
 static void crtc_register_w(uint8_t d) {
+    crtc_catch_up();
     switch (crtc.addr) {
     case 0x00: crtc.htotal = d; break;
     case 0x01: crtc.hdisp = d; break;
@@ -233,153 +356,245 @@ static void crtc_register_w(uint8_t d) {
     default: break;
     }
     crtc_recompute();
+    crtc_maybe_start();
+    crtc_arm();
 }
 
-static uint16_t crtc_get_ma(void) {
-    const uint32_t chars = (uint32_t)((uint64_t)sched_timer_elapsed(crtc.t_line) / (uint64_t)CCLK_AS);
-    return (uint16_t)((crtc.line_address + chars) & 0x3fff);
-}
+// what an event did: VSYNC changed, a frame started, the sub CPU's interrupt
+enum { EV_VSYNC = 1, EV_FRAME = 2, EV_TINT = 4 };
 
-// the HSYNC callback: docastle_tint, the sub CPU's interrupt on MA6's rise
-static void dc_tint(int state) {
-    if (state) {
-        const uint8_t ma6 = (uint8_t)((crtc_get_ma() >> 6) & 1);
-        if (ma6 && !dc.prev_ma6) sched_set_input(L_SUB_IRQ, SCHED_HOLD_LINE);
-        dc.prev_ma6 = ma6;
-    }
-}
-
-static void crtc_set_vsync(bool state) {
-    if (crtc.vsync != state) {
-        crtc.vsync = state;
-        sched_set_input(L_MAIN_IRQ, state ? SCHED_ASSERT_LINE : SCHED_CLEAR_LINE);   // (and the sprite CPU's NMI)
-    }
-}
-
-static void crtc_set_hsync(bool state) {
-    if (crtc.hsync != state) {
-        crtc.hsync = state;
-        dc_tint(state);
-    }
-}
-
-static bool crtc_match_line(void) {
-    if (crtc.line == crtc.vdisp) crtc.line_enable = false;
-    if (crtc.line == crtc.vsync_pos) {
-        crtc.vsync_width_counter = 0;
-        crtc.vsync_ff = 1;
+static bool crtc_match_line(crtc_run_t *r) {
+    if (r->line == crtc.vdisp) r->line_enable = false;
+    if (r->line == crtc.vsync_pos) {
+        r->vsync_width_counter = 0;
+        r->vsync_ff = 1;
         return true;
     }
     return false;
 }
 
-static bool crtc_cursor_visible(uint16_t ra, uint16_t line_addr) {     // the HD6845S's
-    if (!crtc.cursor_state) return false;
-    if (crtc.cursor_addr < line_addr || crtc.cursor_addr >= line_addr + crtc.hdisp) return false;
+static bool crtc_cursor_visible(const crtc_run_t *r) {    // the HD6845S's
+    if (!r->cursor_state) return false;
+    if (crtc.cursor_addr < r->line_address || crtc.cursor_addr >= r->line_address + crtc.hdisp) return false;
     const uint16_t start = crtc.cur_start & 0x1f, max_ras = crtc.max_ras;
     if (start > max_ras || start > crtc.cur_end) return false;
-    return ra >= start && ra <= crtc.cur_end;
+    return r->raster >= start && r->raster <= crtc.cur_end;
 }
 
-static void crtc_update_cursor_state(void) {
-    const uint8_t last = crtc.blink_count;
-    crtc.blink_count++;
+static void crtc_update_cursor_state(crtc_run_t *r) {
+    const uint8_t last = r->blink_count;
+    r->blink_count++;
     switch (crtc.cur_start & 0x60) {
-    case 0x00: crtc.cursor_state = true; break;
+    case 0x00: r->cursor_state = true; break;
     case 0x40:
-        if ((last & 0x10) != (crtc.blink_count & 0x10)) crtc.cursor_state = !crtc.cursor_state;
+        if ((last & 0x10) != (r->blink_count & 0x10)) r->cursor_state = !r->cursor_state;
         break;
     case 0x60:
-        if ((last & 0x20) != (crtc.blink_count & 0x20)) crtc.cursor_state = !crtc.cursor_state;
+        if ((last & 0x20) != (r->blink_count & 0x20)) r->cursor_state = !r->cursor_state;
         break;
-    default: crtc.cursor_state = false; break;
+    default: r->cursor_state = false; break;
     }
 }
 
-static void crtc_line_timer(int p) {
-    (void)p;
-    bool new_vsync = crtc.vsync;
-    if (crtc.vsync_ff) {
+// a line's start, at r->line_at (mc6845's line timer)
+static int crtc_line(crtc_run_t *r) {
+    int ev = 0;
+    bool new_vsync = r->vsync;
+    if (r->vsync_ff) {
         const uint8_t vw = (crtc.sync_width >> 4) & 0x0f;
-        crtc.vsync_width_counter = (crtc.vsync_width_counter + 1) & 0x0f;
-        if (crtc.vsync_width_counter == vw) {
-            crtc.vsync_ff = 0;
+        r->vsync_width_counter = (r->vsync_width_counter + 1) & 0x0f;
+        if (r->vsync_width_counter == vw) {
+            r->vsync_ff = 0;
             new_vsync = false;
         }
     }
-    if (crtc.raster == crtc.max_ras) {
-        if (crtc.line == crtc.vtotal) {
-            crtc.adjust_counter = 0;
-            crtc.adjust_active = 1;
+    if (r->raster == crtc.max_ras) {
+        if (r->line == crtc.vtotal) {
+            r->adjust_counter = 0;
+            r->adjust_active = 1;
         }
-        crtc.raster = 0;
-        crtc.line = (crtc.line + 1) & 0x7f;
-        crtc.line_address = (uint16_t)((crtc.line_address + crtc.hdisp) & 0x3fff);
-        if (crtc_match_line()) new_vsync = true;
+        r->raster = 0;
+        r->line = (r->line + 1) & 0x7f;
+        r->line_address = (uint16_t)((r->line_address + crtc.hdisp) & 0x3fff);
+        if (crtc_match_line(r)) new_vsync = true;
     } else
-        crtc.raster = (crtc.raster + 1) & 0x1f;
-    if (crtc.adjust_active) {
-        if (crtc.adjust_counter == crtc.vadj) {
-            crtc.adjust_active = 0;
-            crtc.raster = 0;
-            crtc.line = 0;
-            crtc.line_address = crtc.disp_start;
-            crtc.line_enable = true;
-            if (crtc_match_line()) new_vsync = true;
-            crtc_update_cursor_state();
-            scr_reset_origin();
+        r->raster = (r->raster + 1) & 0x1f;
+    if (r->adjust_active) {
+        if (r->adjust_counter == crtc.vadj) {
+            r->adjust_active = 0;
+            r->raster = 0;
+            r->line = 0;
+            r->line_address = crtc.disp_start;
+            r->line_enable = true;
+            if (crtc_match_line(r)) new_vsync = true;
+            crtc_update_cursor_state(r);
+            ev |= EV_FRAME;
         } else
-            crtc.adjust_counter = (crtc.adjust_counter + 1) & 0x1f;
+            r->adjust_counter = (r->adjust_counter + 1) & 0x1f;
     }
-    if (crtc.line_enable) {
-        sched_timer_adjust(crtc.t_de_off, cclks(crtc.hdisp), 0, SCHED_NEVER);
-        if (crtc_cursor_visible(crtc.raster, crtc.line_address))
-            sched_timer_adjust(crtc.t_cur_on, cclks((uint32_t)(crtc.cursor_addr - crtc.line_address)), 0, SCHED_NEVER);
+    // the timers it sets: DE's fall and the cursor (on a line shown), HSYNC's
+    // rise, the next line
+    r->line_start = r->line_at;
+    if (r->line_enable) {
+        r->de_at = r->line_start + cclks(crtc.hdisp);
+        if (crtc_cursor_visible(r)) r->cur_at = r->line_start + cclks((uint32_t)(crtc.cursor_addr - r->line_address));
     }
-    sched_timer_adjust(crtc.t_hs_on, cclks(crtc.hsync_pos), 0, SCHED_NEVER);
-    sched_timer_adjust(crtc.t_line, cclks(crtc.htotal + 1u), 0, SCHED_NEVER);
-    crtc_set_vsync(new_vsync);
-    crtc.de = crtc.line_enable;         // (set_de: nothing listens, and the HD6845S has no transparent update)
+    r->hs_chars = crtc.hsync_pos;
+    r->hs_at = r->line_start + cclks(crtc.hsync_pos);
+    r->line_at = r->line_start + cclks(crtc.htotal + 1u);
+    if (new_vsync != r->vsync) {
+        r->vsync = new_vsync;
+        ev |= EV_VSYNC;
+    }
+    return ev;
 }
 
-static void crtc_de_off(int p) { (void)p; crtc.de = false; }
-static void crtc_cur_on(int p) {
-    (void)p;
-    crtc.cur = true;
-    sched_timer_adjust(crtc.t_cur_off, cclks(1), 0, SCHED_NEVER);
-}
-static void crtc_cur_off(int p) { (void)p; crtc.cur = false; }
-static void crtc_hs_on(int p) {
-    (void)p;
+// HSYNC's rise, at r->hs_at: docastle_tint, the sub CPU's interrupt when
+// MA6 rises; its fall hw characters on
+static int crtc_hs(crtc_run_t *r) {
+    int ev = 0;
+    if (!r->hsync) {
+        r->hsync = true;
+        const uint8_t ma6 = (uint8_t)(((r->line_address + r->hs_chars) >> 6) & 1);   // crtc_get_ma's bit 6
+        if (ma6 && !r->prev_ma6) ev |= EV_TINT;
+        r->prev_ma6 = ma6;
+    }
     const uint8_t hw = (crtc.sync_width & 0x0f) ? (crtc.sync_width & 0x0f) : 0x10;
-    crtc_set_hsync(true);
-    sched_timer_adjust(crtc.t_hs_off, cclks(hw), 0, SCHED_NEVER);
+    r->hs_off_at = r->hs_at + cclks(hw);
+    r->hs_at = SCHED_NEVER;
+    return ev;
 }
-static void crtc_hs_off(int p) { (void)p; crtc_set_hsync(false); }
+
+// the next event's time, and the event (ties: the one MAME set first)
+static inline sched_time_t crtc_next(const crtc_run_t *r) {
+    sched_time_t t = r->line_at;
+    if (r->hs_off_at < t) t = r->hs_off_at;
+    if (r->hs_at < t) t = r->hs_at;
+    if (r->de_at < t) t = r->de_at;
+    if (r->cur_at < t) t = r->cur_at;
+    if (r->cur_off_at < t) t = r->cur_off_at;
+    return t;
+}
+static int crtc_event(crtc_run_t *r) {
+    const sched_time_t t = crtc_next(r);
+    if (r->line_at == t) return crtc_line(r);
+    if (r->hs_off_at == t) {            // (DE and the cursor: nothing listens)
+        r->hsync = false;               // (docastle_tint(0) does nothing)
+        r->hs_off_at = SCHED_NEVER;
+    } else if (r->hs_at == t)
+        return crtc_hs(r);
+    else if (r->de_at == t)
+        r->de_at = SCHED_NEVER;
+    else if (r->cur_at == t) {
+        r->cur_at = SCHED_NEVER;
+        r->cur_off_at = t + cclks(1);
+    } else
+        r->cur_off_at = SCHED_NEVER;
+    return 0;
+}
+
+static void crtc_apply(int ev) {
+    if (ev & EV_FRAME) scr_reset_origin();
+    if (ev & EV_VSYNC) {                // (and the sprite CPU's NMI)
+        sched_set_input(L_MAIN_IRQ, crtc.r.vsync ? SCHED_ASSERT_LINE : SCHED_CLEAR_LINE);
+        if (crtc.r.vsync) crtc.talk_due = true;
+    }
+    if (ev & EV_TINT) sched_set_input(L_SUB_IRQ, SCHED_HOLD_LINE);
+}
+
+// the events up to now, short of the one the timer is set for
+static void crtc_catch_up(void) {
+    if (!crtc.running) return;
+    const sched_time_t now = sched_now();
+    sched_time_t t;
+    while ((t = crtc_next(&crtc.r)) <= now && t < crtc.armed_at) crtc_apply(crtc_event(&crtc.r));
+}
+
+// the timer: for the next event, or (the CPUs not talking) the next that
+// does something, looked for on a copy (after 4,096 that don't, a wake-up)
+static void crtc_arm(void) {
+    if (!crtc.running) return;
+    const sched_time_t now = sched_now();
+    sched_time_t at = crtc_next(&crtc.r);
+    crtc.ahead_ok = false;
+#ifndef DC_ALWAYS_FULL
+    if (!crtc.main_waiting && !crtc.talk_due && now >= crtc.full_until) {
+#else
+    if (0) {
+#endif
+        crtc_run_t r = crtc.r;
+        for (int n = 0; n < 4096; n++) {
+            at = crtc_next(&r);
+            const int ev = crtc_event(&r);
+            if (ev) {                   // (kept for the timer: no counting again)
+                crtc.ahead = r;
+                crtc.ahead_ev = ev;
+                crtc.ahead_epoch = sched_epoch();
+                crtc.ahead_ok = true;
+                break;
+            }
+        }
+    }
+    if (at == crtc.armed_at || (crtc.armed_at != SCHED_NEVER && at < now)) return;
+    sched_timer_adjust(crtc.t_event, at - now, 0, SCHED_NEVER);
+    crtc.armed_at = at;
+}
+
+static void crtc_event_timer(int p) { DC_CB(0);
+    (void)p;
+    crtc.armed_at = SCHED_NEVER;
+    if (crtc.ahead_ok && crtc.ahead_epoch == sched_epoch()) {   // the events up to it as crtc_arm counted them
+        crtc.r = crtc.ahead;
+        crtc_apply(crtc.ahead_ev);
+    }
+    crtc.ahead_ok = false;
+    crtc_catch_up();
+    crtc_arm();
+}
+
+// the CPUs talk: every event a timer until 100 us on (the perfect
+// quantum's time)
+#ifndef DC_FULL_US
+#define DC_FULL_US 100
+#endif
+static void crtc_full(void) {
+    const sched_time_t until = sched_now() + SCHED_USEC(DC_FULL_US);
+    if (until > crtc.full_until) crtc.full_until = until;
+    crtc_catch_up();
+    crtc_arm();
+}
 
 static void crtc_start(void) {
     memset(&crtc, 0, sizeof crtc);
-    crtc.t_line = sched_timer_alloc(crtc_line_timer);
-    crtc.t_de_off = sched_timer_alloc(crtc_de_off);
-    crtc.t_cur_on = sched_timer_alloc(crtc_cur_on);
-    crtc.t_cur_off = sched_timer_alloc(crtc_cur_off);
-    crtc.t_hs_on = sched_timer_alloc(crtc_hs_on);
-    crtc.t_hs_off = sched_timer_alloc(crtc_hs_off);
+    crtc.t_event = sched_timer_alloc(crtc_event_timer);
     crtc.htotal = 0xff;
     crtc.max_ras = 0x1f;
     crtc.vtotal = 0x7f;
     crtc.hsync_pos = 1;
     crtc.sync_width = 1;
+    crtc.r.line_at = crtc.r.hs_at = crtc.r.hs_off_at = SCHED_NEVER;
+    crtc.r.de_at = crtc.r.cur_at = crtc.r.cur_off_at = crtc.armed_at = SCHED_NEVER;
+    crtc.full_until = 0;
+    sched_keep(&crtc.r.line_at);
+    sched_keep(&crtc.r.line_start);
+    sched_keep(&crtc.r.hs_at);
+    sched_keep(&crtc.r.hs_off_at);
+    sched_keep(&crtc.r.de_at);
+    sched_keep(&crtc.r.cur_at);
+    sched_keep(&crtc.r.cur_off_at);
+    sched_keep(&crtc.armed_at);
+    sched_keep(&crtc.full_until);
 }
 
 static void crtc_reset(void) {
     // the outputs low: HSYNC (docastle_tint(0) does nothing) and VSYNC (the
     // main CPU's IRQ0 cleared, through the event queue)
     sched_set_input(L_MAIN_IRQ, SCHED_CLEAR_LINE);
-    if (!sched_timer_enabled(crtc.t_line) && crtc.valid) sched_timer_adjust(crtc.t_line, cclks(crtc.htotal + 1u), 0, SCHED_NEVER);
     crtc.cursor_addr = 0;
-    crtc.line_address = 0;
+    crtc.r.line_address = 0;
     crtc.addr = 0;
+    crtc_maybe_start();
+    crtc_arm();
 }
 
 // ---- the SN76489As' READY, through the input merger to the sub CPU's WAIT ----------------
@@ -387,7 +602,7 @@ static int8_t sn_ready[4];
 static uint32_t merger_state;
 static int t_ready[4], t_sound;
 
-static void merger_update(int param) {
+static void merger_update(int param) { DC_CB(6);
     const unsigned bit = (unsigned)param >> 1, state = (unsigned)param & 1;
     if (((merger_state >> bit) & 1) != state) {
         merger_state ^= 1u << bit;
@@ -402,8 +617,8 @@ static void sn_set_ready(int chip, int state) {
     }
 }
 
-static void sn_delayed_ready(int chip) { sn_set_ready(chip, 1); }
-static void sound_update(int p) { (void)p; }   // (the sound manager's 50 Hz update: a slice's end, nothing more)
+static void sn_delayed_ready(int chip) { DC_CB(7); sn_set_ready(chip, 1); }
+static void sound_update(int p) { DC_CB(8); (void)p; }   // (the sound manager's 50 Hz update: a slice's end, nothing more)
 
 static void sn_write(int chip, uint8_t d) {
     dc_on_sn(chip, d, sched_ticks(sched_now(), DC_SN_RATE) + 1);
@@ -442,6 +657,8 @@ static uint8_t main_rd(uint16_t a) {
     if ((a & 0xf800) == 0xa000) {       // main_from_sub_r
         dc.main_wait = !dc.main_wait;
         if (dc.main_wait) {
+            crtc_full();
+            DC_CB(13);
             z80_adjust_icount(MAIN, -1);        // (a cycle taken ahead of WAIT)
             sched_perfect_quantum(SCHED_USEC(100));
             sched_set_input(L_MAIN_WAIT, SCHED_ASSERT_LINE);
@@ -455,6 +672,8 @@ static uint8_t main_rd(uint16_t a) {
 
 static void main_wr(uint16_t a, uint8_t d) {
     if ((a & 0xf800) == 0xa000) {       // main_to_sub_w
+        crtc_full();
+        DC_CB(11);
 #ifdef DC_TAPS
         dc_on_tap(1, a, d);
 #endif
@@ -462,6 +681,9 @@ static void main_wr(uint16_t a, uint8_t d) {
         sched_perfect_quantum(SCHED_USEC(100));
         sched_set_input(L_MAIN_WAIT, SCHED_ASSERT_LINE);
     } else if (a == 0xe000) {           // subcpu_nmi_w
+        crtc.talk_due = false;
+        crtc_full();
+        DC_CB(12);
         sched_perfect_quantum(SCHED_USEC(100));
         sched_set_input(L_SUB_NMI, SCHED_ASSERT_LINE);   // (pulse_input_line, zero width)
         sched_set_input(L_SUB_NMI, SCHED_CLEAR_LINE);
@@ -480,6 +702,7 @@ static void main_out(uint16_t port, uint8_t d) {
 // ---- the sub CPU ---------------------------------------------------------------------------
 static uint8_t sub_rd(uint16_t a) {
     if ((a & 0xf800) == 0xa000) {       // sub_from_main_r
+        crtc_full();
         sched_set_input(L_MAIN_WAIT, SCHED_CLEAR_LINE);
         return dc.latch;
     }
@@ -489,6 +712,7 @@ static uint8_t sub_rd(uint16_t a) {
 
 static void sub_wr(uint16_t a, uint8_t d) {
     if ((a & 0xf800) == 0xa000) {       // sub_to_main_w
+        crtc_full();
 #ifdef DC_TAPS
         dc_on_tap(2, a, d);
 #endif
@@ -510,7 +734,11 @@ static void sub_wr(uint16_t a, uint8_t d) {
 
 // ---- lines ----------------------------------------------------------------------------------
 static void set_main_irq(int s) { z80_set_irq(MAIN, s); }
-static void set_main_wait(int s) { z80_set_wait(MAIN, s); }
+static void set_main_wait(int s) {
+    z80_set_wait(MAIN, s);
+    crtc.main_waiting = s != 0;
+    crtc_full();
+}
 static void set_sub_irq(int s) { z80_set_irq(SUB, s); }
 static void set_sub_nmi(int s) { z80_set_nmi(SUB, s); }
 static void set_sub_wait(int s) { z80_set_wait(SUB, s); }
@@ -558,6 +786,7 @@ void dc_power_on(const uint8_t *main_rom, const uint8_t *sub_rom) {
     sched_line(L_SUB_WAIT, SUB, SCHED_LINE_NORMAL, 0xff, set_sub_wait);
     z80_start(MAIN);
     z80_start(SUB);
+    idle_init();
 
     // device_start, in MAME's order: the CRTC, the screen, the SN76489As
     crtc_start();
@@ -586,7 +815,7 @@ void dc_power_on(const uint8_t *main_rom, const uint8_t *sub_rom) {
     sched_reset_cpu(SUB);
     z80_reset(SUB);
     crtc_reset();
-    dc.prev_ma6 = 0;
+    crtc.r.prev_ma6 = 0;
     dc.main_wait = false;
     inputs_flipscreen_r(0);
 }
