@@ -49,6 +49,55 @@ typedef struct {
     uint32_t t_max;                     // the longest plain list, in cycles from the NMI
 } arc_screen_stats_t;
 
+// ---- the TMS9918's sprites over the bitmap (optional) ------------------------------------
+// A game's moving characters as the console's own 16x16 sprites, so they
+// stay sharp over the bitmap's two colours a run. Off unless the plugin
+// gives the screen their tables' room (arc_sprites_t, 2.4 KB, anywhere:
+// Mr. Do's Castle puts it where the card's file system was):
+//
+//   static arc_sprites_t spr;
+//   arc_screen_init(&screen);
+//   arc_screen_sprites(&screen, &spr);
+//   ... each picture, with its spans:
+//   arc_sprites_set(&screen, list, n);      // front first, as the TMS9918 shows them
+//
+// The lists then set R1 to $E2 (16x16 sprites, not magnified; the heal's
+// R1 too), keep the attributes at $1B00 (R5 $36) and the patterns at
+// $3800 (R6 7), the kernel's places, and send what changed before the
+// bitmap's changes: a new pattern always into a slot no sprite shows, then
+// the attributes, from the end back, each sprite's 4 bytes in one run (a
+// longer table is in place before the old end mark goes, a shorter one's
+// end mark goes first). A plain list sends them in its blank part. A list
+// with samples has no blank part, so there they go in its first gaps, a
+// few lines' time from first to last.
+//
+// The TMS9918 shows 4 sprites on a line and drops the rest: keep every
+// line to 4 (each sprite takes all 16 of its lines, its pattern's empty
+// ones too). arc_sprites_set doesn't check.
+#define ARC_SAT        0x1B00           // the attributes (R5 $36)
+#define ARC_SPATTERNS  0x3800           // the patterns (R6 7): 64 of 16x16, 32 bytes each
+#define ARC_SPR_MAX    32
+#define ARC_SPR_SLOTS  64
+
+typedef struct {
+    int16_t x, y;                       // its top left on the TV: x -32 to 255 (below 0: the early clock), y -31 to 191
+    uint8_t colour;                     // TMS9918 colour 1-15
+    uint16_t rows[16];                  // its 16x16, a line each, bit 15 the left pixel
+} arc_sprite_t;
+
+typedef struct {
+    uint8_t want_sat[128], vram_sat[128];   // the attributes: wanted, and as the console has them
+    uint8_t want_pat[ARC_SPR_SLOTS][32];    // the patterns, in the TMS9918's order (left half, then right)
+    uint64_t pat_known;                 // slots the console has as want_pat
+    uint64_t pat_dirty;                 // slots being sent their want_pat (sent before any attribute)
+    uint8_t pat_sent[ARC_SPR_SLOTS];    // bytes of a dirty slot sent so far
+    uint32_t sat_again[4];              // attribute bytes to send again whatever vram_sat says (the heal)
+    uint8_t next;                       // where the search for a free slot starts
+    bool r1;                            // R1 = $E2 sent
+    bool pending;                       // something may be left to send
+    uint32_t bytes, sets;               // bytes sent, arc_sprites_set calls
+} arc_sprites_t;
+
 typedef struct {
     // the console's video RAM as the lists so far leave it, and the picture wanted
     uint8_t vram_pat[ARC_BYTES], vram_col[ARC_BYTES];
@@ -60,6 +109,7 @@ typedef struct {
     bool dirty;                         // want_* may differ from vram_* somewhere
     uint32_t bands;                     // the same, a bit for each band of 8 lines (256 bytes)
     uint8_t resync;                     // plain lists to go before the blank part is safe again
+    arc_sprites_t *spr;                 // the sprites' tables (NULL: no sprites, $1B00 = $D0)
     arc_screen_stats_t stats;
 } arc_screen_t;
 
@@ -81,8 +131,19 @@ void arc_screen_canvas(arc_screen_t *s, const uint8_t *px);
 // the changes not sent yet, in bytes (a picture the lists can't keep up with)
 uint32_t arc_screen_backlog(const arc_screen_t *s);
 // the console's screen as the lists leave it, or the picture wanted: 256 x 192 TMS9918 colours
+// (the sprites over the bitmap, 4 to a line, as the TMS9918 shows them)
 void arc_screen_shown(const arc_screen_t *s, uint8_t *px);
 void arc_screen_wanted(const arc_screen_t *s, uint8_t *px);
+
+// The sprites on (above, "the TMS9918's sprites"): after arc_screen_init,
+// with their tables' room, which the screen keeps using. No sprites until
+// the first arc_sprites_set.
+void arc_screen_sprites(arc_screen_t *s, arc_sprites_t *spr);
+// the picture's sprites: n (up to ARC_SPR_MAX), the front one first; each
+// pattern goes into a slot (one with the same pattern if there is one)
+void arc_sprites_set(arc_screen_t *s, const arc_sprite_t *list, int n);
+// the attributes' length in bytes, up to and with the end mark ($D0)
+int arc_sat_len(const uint8_t *sat);
 
 // A plain list into out (CVF_LIST_MAX of room): psg's n bytes (0: none;
 // the whole chip's, every list, so a misread byte lasts a list at most),
@@ -159,6 +220,11 @@ static inline void arc_black_all(arc_black_t *b) {
 // Only back-to-back lists (arc_screen_pcm_list): a plain list is left as
 // it is. A plugin that sets a register of its own (arc_list_reg) keeps it
 // in heal.regs, or the heal puts the kernel's back.
+//
+// With sprites on (arc_screen_sprites), R1 goes as $E2, the names' run
+// stops at $1AFF, and the sprites' tables go again a piece every 4 lists
+// instead: all the attributes, then each pattern a sprite shows, in turn.
+// A run of the sprites' is never one the heal takes the place of.
 typedef struct {
     uint8_t regs[8];                    // the registers it sends (the frame kernel's, after its start)
     uint8_t reg;                        // the next one
@@ -167,6 +233,7 @@ typedef struct {
     uint32_t refreshed_was;             // stats.refreshed after the last list
     uint32_t forgot[2];                 // the bands forgotten in this list and the last
     uint32_t healed;                    // lists that had a register and names
+    uint8_t spr_tick, spr_at;           // the sprites': lists since the last piece, and the next piece (0 the attributes, 1-64 a pattern)
 } arc_heal_t;
 void arc_heal_init(arc_heal_t *h);
 // before the list: `places` bytes of the tables forgotten (0: none)

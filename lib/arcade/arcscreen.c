@@ -13,6 +13,12 @@
 #else
 #define ARC_HOT
 #endif
+// the sprites' work that isn't each list's: small rather than unrolled
+#if defined(__GNUC__) && !defined(__clang__)
+#define ARC_SMALL __attribute__((noinline, optimize("Os")))
+#else
+#define ARC_SMALL __attribute__((noinline))
+#endif
 
 // ---- colours -------------------------------------------------------------------------
 const uint32_t arc_tms_rgb[16] = {0x000000, 0x000000, 0x21C842, 0x5EDC78, 0x5455ED, 0x7D76FC, 0xD4524D, 0x42EBF5,
@@ -82,7 +88,7 @@ void arc_screen_init(arc_screen_t *s) {
 
 // 8 pixels as a pattern byte and a colour byte, the colour byte kept as
 // the console has it where it will do
-ARC_HOT void arc_screen_span(arc_screen_t *s, unsigned a, const uint8_t *c) {
+static inline void span_want(arc_screen_t *s, unsigned a, const uint8_t *c) {
     const uint8_t vc = s->vram_col[a], vp = s->vram_pat[a];
     const uint8_t c0 = c[0];
     if (c[1] == c0 && c[2] == c0 && c[3] == c0 && c[4] == c0 && c[5] == c0 && c[6] == c0 && c[7] == c0) {
@@ -142,6 +148,16 @@ ARC_HOT void arc_screen_span(arc_screen_t *s, unsigned a, const uint8_t *c) {
     s->want_col[a] = (uint8_t)(fg << 4 | bg);
 }
 
+// A byte the console's copy has as wanted is on the console. One still to
+// go (its copy a byte the heal forgot, ~what was wanted, or one the
+// console had before) that comes to be wanted as its copy has it goes
+// anyway: the copy may not be what the console has.
+ARC_HOT __attribute__((noinline)) void arc_screen_span(arc_screen_t *s, unsigned a, const uint8_t *c) {
+    const uint8_t was = s->want_pat[a], vp = s->vram_pat[a];
+    span_want(s, a, c);
+    if (was != vp && s->want_pat[a] == vp) s->vram_pat[a] = (uint8_t)~vp;
+}
+
 void arc_screen_canvas(arc_screen_t *s, const uint8_t *px) {
     uint8_t c[8];
     for (int y = 0; y < ARC_H; y++)
@@ -157,6 +173,34 @@ void arc_screen_canvas(arc_screen_t *s, const uint8_t *px) {
     s->stats.pictures++;
 }
 
+// the sprites over a picture, as the TMS9918 shows 16x16 ones (test/host's
+// tms9918.c): the first 4 on a line, a lower number in front
+static void sprites_of(const uint8_t *sat, const uint8_t (*pat)[32], uint8_t *px) {
+    for (int y = 0; y < ARC_H; y++) {
+        bool shown[ARC_W] = {false};
+        int on_line = 0;
+        for (int k = 0; k < ARC_SPR_MAX && sat[4 * k] != 0xD0; k++) {
+            const uint8_t *a = sat + 4 * k;
+            int top = a[0];
+            if (top > 0xE0) top -= 256;
+            top++;
+            if (y < top || y >= top + 16) continue;
+            if (++on_line > 4) break;
+            const int x0 = a[1] - (a[3] & 0x80 ? 32 : 0), r = y - top;
+            const uint8_t *p = pat[(a[2] >> 2) & (ARC_SPR_SLOTS - 1)];
+            const unsigned bits = (unsigned)p[r] << 8 | p[16 + r];
+            for (int i = 0; i < 16; i++) {
+                const int x = x0 + i;
+                if (x < 0 || x >= ARC_W || !(bits >> (15 - i) & 1) || shown[x]) continue;
+                if (a[3] & 15) {
+                    shown[x] = true;
+                    px[y * ARC_W + x] = a[3] & 15;
+                }
+            }
+        }
+    }
+}
+
 static void screen_of(const uint8_t *pat, const uint8_t *col, uint8_t *px) {
     for (int y = 0; y < ARC_H; y++)
         for (int x = 0; x < ARC_W; x++) {
@@ -167,8 +211,137 @@ static void screen_of(const uint8_t *pat, const uint8_t *col, uint8_t *px) {
         }
 }
 
-void arc_screen_shown(const arc_screen_t *s, uint8_t *px) { screen_of(s->vram_pat, s->vram_col, px); }
-void arc_screen_wanted(const arc_screen_t *s, uint8_t *px) { screen_of(s->want_pat, s->want_col, px); }
+// (the console's patterns: those its attributes show are always the wanted
+// ones, sent before the attributes that show them)
+void arc_screen_shown(const arc_screen_t *s, uint8_t *px) {
+    screen_of(s->vram_pat, s->vram_col, px);
+    if (s->spr) sprites_of(s->spr->vram_sat, (const uint8_t(*)[32])s->spr->want_pat, px);
+}
+void arc_screen_wanted(const arc_screen_t *s, uint8_t *px) {
+    screen_of(s->want_pat, s->want_col, px);
+    if (s->spr) sprites_of(s->spr->want_sat, (const uint8_t(*)[32])s->spr->want_pat, px);
+}
+
+// ---- the sprites (arcscreen.h) ----------------------------------------------------------
+int arc_sat_len(const uint8_t *sat) {
+    int n = 0;
+    while (n < ARC_SPR_MAX && sat[4 * n] != 0xD0) n++;
+    return n < ARC_SPR_MAX ? 4 * n + 1 : 4 * ARC_SPR_MAX;
+}
+
+// the slots an attribute table's sprites show
+static uint64_t sat_slots(const uint8_t *sat) {
+    uint64_t m = 0;
+    for (int k = 0; k < ARC_SPR_MAX && sat[4 * k] != 0xD0; k++) m |= 1ull << ((sat[4 * k + 2] >> 2) & (ARC_SPR_SLOTS - 1));
+    return m;
+}
+
+void arc_screen_sprites(arc_screen_t *s, arc_sprites_t *spr) {
+    memset(spr, 0, sizeof *spr);
+    spr->want_sat[0] = spr->vram_sat[0] = 0xD0;     // the kernel's: none
+    s->spr = spr;
+}
+
+// The slot for a pattern: one that has it (or is being sent it), or one
+// neither the console's attributes nor this picture's so far show, from
+// where the last search stopped, so the slot let go longest ago goes
+// first. Its pattern goes before any attribute that shows it.
+ARC_SMALL static int pattern_slot(arc_sprites_t *p, const uint8_t *pat, uint64_t avoid) {
+    const uint64_t have = p->pat_known | p->pat_dirty;
+    for (int t = 0; t < ARC_SPR_SLOTS; t++)
+        if ((have >> t & 1) && !memcmp(p->want_pat[t], pat, 32)) return t;
+    for (int t = 0; t < ARC_SPR_SLOTS; t++) {
+        const int k = (p->next + t) & (ARC_SPR_SLOTS - 1);
+        if (avoid >> k & 1) continue;
+        p->next = (uint8_t)(k + 1);
+        memcpy(p->want_pat[k], pat, 32);
+        p->pat_known &= ~(1ull << k);
+        p->pat_dirty |= 1ull << k;
+        p->pat_sent[k] = 0;
+        return k;
+    }
+    return 0;                           // (32 sprites and the 32 shown can't fill 64 slots: never)
+}
+
+ARC_SMALL void arc_sprites_set(arc_screen_t *s, const arc_sprite_t *list, int n) {
+    arc_sprites_t *const p = s->spr;
+    if (!p) return;
+    uint8_t sat[4 * ARC_SPR_MAX];
+    uint64_t used = 0;
+    const uint64_t shown = sat_slots(p->vram_sat);
+    int k = 0;
+    for (int i = 0; i < n && k < ARC_SPR_MAX; i++) {
+        const arc_sprite_t *a = &list[i];
+        if (a->y < -31 || a->y > 191 || a->x < -32 || a->x > 255) continue;
+        uint8_t pat[32];
+        for (int r = 0; r < 16; r++) {
+            pat[r] = (uint8_t)(a->rows[r] >> 8);        // the left half: its two 8x8s, top then bottom
+            pat[16 + r] = (uint8_t)a->rows[r];          // the right half
+        }
+        const int slot = pattern_slot(p, pat, shown | used);
+        used |= 1ull << slot;
+        sat[4 * k] = (uint8_t)(a->y - 1);               // (the line above its first: -32 to 190, never $D0)
+        sat[4 * k + 1] = (uint8_t)(a->x < 0 ? a->x + 32 : a->x);
+        sat[4 * k + 2] = (uint8_t)(slot << 2);
+        sat[4 * k + 3] = (uint8_t)((a->colour & 15) | (a->x < 0 ? 0x80 : 0));
+        k++;
+    }
+    if (k < ARC_SPR_MAX) sat[4 * k] = 0xD0;
+    memcpy(p->want_sat, sat, (size_t)arc_sat_len(sat));
+    p->pending = true;
+    p->sets++;
+}
+
+static inline bool sat_need(const arc_sprites_t *p, int k) {
+    return p->want_sat[k] != p->vram_sat[k] || (p->sat_again[k >> 5] >> (k & 31) & 1);
+}
+
+// anything of the sprites' left to send
+ARC_HOT static bool sprites_pending(arc_sprites_t *p) {
+    if (!p || !p->pending) return false;
+    if (p->pat_dirty) return true;
+    const int len = arc_sat_len(p->want_sat);
+    for (int k = 0; k < len; k++)
+        if (sat_need(p, k)) return true;
+    p->pending = false;
+    memset(p->sat_again, 0, sizeof p->sat_again);
+    return false;
+}
+
+// One run of the sprites' of at most `most` bytes: a pattern's (a dirty
+// slot's, from where it got to), else the attributes', from the end back,
+// each sprite's 4 bytes in one run. False if none went.
+ARC_SMALL static bool sprite_piece(arc_sprites_t *p, arc_list_t *l, int most) {
+    if (p->pat_dirty) {
+        const int k = __builtin_ctzll(p->pat_dirty);
+        const int j = p->pat_sent[k];
+        const int n = 32 - j < most ? 32 - j : most;
+        if (n < 1) return false;
+        arc_list_run_bytes(l, (uint16_t)(ARC_SPATTERNS + 32 * k + j), p->want_pat[k] + j, n);
+        p->pat_sent[k] = (uint8_t)(j + n);
+        if (j + n == 32) {
+            p->pat_dirty &= ~(1ull << k);
+            p->pat_known |= 1ull << k;
+        }
+        p->bytes += (unsigned)n;
+        return true;
+    }
+    const int len = arc_sat_len(p->want_sat);
+    int d = len - 1;
+    while (d >= 0 && !sat_need(p, d)) d--;
+    if (d < 0) return false;
+    int a = d / 4 * 4;
+    if (d - a + 1 > most) return false;
+    while (a >= 4 && d - (a - 4) + 1 <= most &&
+           (sat_need(p, a - 4) || sat_need(p, a - 3) || sat_need(p, a - 2) || sat_need(p, a - 1)))
+        a -= 4;
+    const int n = d - a + 1;
+    arc_list_run_bytes(l, (uint16_t)(ARC_SAT + a), p->want_sat + a, n);
+    memcpy(p->vram_sat + a, p->want_sat + a, (size_t)n);
+    for (int k = a; k <= d; k++) p->sat_again[k >> 5] &= ~(1u << (k & 31));
+    p->bytes += (unsigned)n;
+    return true;
+}
 
 // ---- what the console needs ----------------------------------------------------------
 static inline bool need_pat(const arc_screen_t *s, unsigned j) { return s->want_pat[j] != s->vram_pat[j]; }
@@ -271,7 +444,7 @@ static void names_run(arc_screen_t *s, arc_list_t *l, int n) {
 }
 
 // ---- a plain list ----------------------------------------------------------------------
-static void heal_plain(arc_heal_t *h, arc_list_t *l, int names);
+static void heal_plain(arc_heal_t *h, const arc_screen_t *s, arc_list_t *l, int names);
 
 static size_t plain_list(arc_screen_t *s, arc_heal_t *h, int names, uint8_t *out, const uint8_t *psg, int npsg) {
     arc_list_t l;
@@ -287,7 +460,11 @@ static size_t plain_list(arc_screen_t *s, arc_heal_t *h, int names, uint8_t *out
         if (s->resync-- == 2) return arc_list_end(&l);
     } else {
         if (npsg > 0) arc_list_psg(&l, psg, npsg);
-        if (h && s->names_done) heal_plain(h, &l, names);
+        if (s->spr) {                   // 16x16 sprites, every time (a list may run twice)
+            arc_list_reg(&l, 1, 0xE2);
+            s->spr->r1 = true;
+        }
+        if (h && s->names_done) heal_plain(h, s, &l, names);
     }
     while (!s->names_done) {
         const int n = arc_list_room(&l);
@@ -297,6 +474,15 @@ static size_t plain_list(arc_screen_t *s, arc_heal_t *h, int names, uint8_t *out
         }
         if (n < 1) break;
         names_run(s, &l, n);
+    }
+    // the sprites' changes, in the blank part as far as they go
+    while (s->names_done && sprites_pending(s->spr)) {
+        const int n = arc_list_room(&l);
+        if (n < 8 && l.vblank) {
+            arc_list_end_blank(&l);
+            continue;
+        }
+        if (n < 4 || !sprite_piece(s->spr, &l, n)) break;
     }
     bool colour;
     unsigned at;
@@ -350,8 +536,16 @@ ARC_HOT static void fill(arc_screen_t *s, arc_list_t *l, uint32_t until) {
 }
 
 ARC_HOT size_t arc_screen_pcm_list(arc_screen_t *s, uint8_t *out, const arc_pcm_t *p) {
-    arc_list_t l;
-    arc_list_b2b(&l, out);
+    arc_list_t l = {out, 0, 0, 0, true};
+    arc_sprites_t *const sp = s->spr;
+    if (sp && !sp->r1) {
+        // 16x16 sprites: R1 in the blank part, which a list with samples has
+        // empty otherwise (its first sample comes 114 cycles late, this once;
+        // the heal sends R1 from then on)
+        arc_list_reg(&l, 1, 0xE2);
+        sp->r1 = true;
+    }
+    arc_list_end_blank(&l);
     s->stats.pcm_lists++;
     int taken = 0;
     for (int k = 0; k < ARC_PCM_N; k++) {
@@ -363,15 +557,19 @@ ARC_HOT size_t arc_screen_pcm_list(arc_screen_t *s, uint8_t *out, const arc_pcm_
         }
         const uint32_t until = arc_pcm_at(k + 1);
         const int avail = (int)until - (int)l.t - (ARC_PSG_T + ARC_PSG_BYTE_T * n);
-        // a short run of changes (up to 2 bytes) as a run of its own, if
-        // there's room for it and a run to fill the rest
+        // the sprites' changes first, a run of theirs and one of the
+        // picture's to fill the rest; or a short run of changes (up to 2
+        // bytes) as a run of its own, if there's room for it and a run to
+        // fill the rest
         bool colour = false;
         unsigned at = 0;
         int m = 0;
-        const bool two = s->names_done && next_run(s, &colour, &at, &m, 7) && m <= 2 &&
+        const bool spr = s->names_done && avail >= 2 * ARC_RUN_T + ARC_BYTE_T * 5 && sprites_pending(sp);
+        const bool two = !spr && s->names_done && next_run(s, &colour, &at, &m, 7) && m <= 2 &&
                          avail >= 2 * ARC_RUN_T + ARC_BYTE_T * (m + 2);
-        for (int r = arc_pcm_align(avail, two ? 2 : 1, two ? m + 1 : 1); r > 0; r--) b[n++] = p->s[k][p->ns - 1];
+        for (int r = arc_pcm_align(avail, spr || two ? 2 : 1, spr ? 5 : two ? m + 1 : 1); r > 0; r--) b[n++] = p->s[k][p->ns - 1];
         arc_list_psg(&l, b, n);
+        if (spr) sprite_piece(sp, &l, ((int)until - (int)l.t - 2 * ARC_RUN_T) / ARC_BYTE_T - 1);
         if (two) put_run(s, &l, colour, at, m);
         fill(s, &l, until);
     }
@@ -398,9 +596,37 @@ static void forget(arc_heal_t *h, arc_screen_t *s, unsigned a, bool pat, bool co
     s->dirty = true;
 }
 
+// The sprites' tables a piece at a time (every 4th list): all the
+// attributes, then each pattern a sprite shows, in turn; sent again with
+// the sprites' changes (the console's copy is kept, so the slots a sprite
+// shows stay as they are meanwhile)
+ARC_SMALL static void heal_sprites(arc_heal_t *h, arc_sprites_t *p) {
+    if (++h->spr_tick < 4) return;
+    h->spr_tick = 0;
+    if (h->spr_at == 0) {
+        const int len = arc_sat_len(p->want_sat);
+        for (int k = 0; k < len; k++) p->sat_again[k >> 5] |= 1u << (k & 31);
+        p->pending = true;
+        h->spr_at = 1;
+        return;
+    }
+    const uint64_t shown = sat_slots(p->vram_sat) & p->pat_known;
+    for (int k = h->spr_at - 1; k < ARC_SPR_SLOTS; k++)
+        if (shown >> k & 1) {
+            p->pat_known &= ~(1ull << k);
+            p->pat_dirty |= 1ull << k;
+            p->pat_sent[k] = 0;
+            p->pending = true;
+            h->spr_at = (uint8_t)(k + 2 > ARC_SPR_SLOTS ? 0 : k + 2);
+            return;
+        }
+    h->spr_at = 0;
+}
+
 void arc_heal_tables(arc_heal_t *h, arc_screen_t *s, int places) {
     h->forgot[1] = h->forgot[0];
     h->forgot[0] = 0;
+    if (s->spr) heal_sprites(h, s->spr);
     if (places <= 0 || s->stats.refreshed - h->refreshed_was >= (uint32_t)places) return;
     for (int b = 0; b < places; b++) {
         const uint8_t c = s->want_col[h->at];   // (one colour: its pattern byte doesn't show)
@@ -419,33 +645,53 @@ static void unsend(arc_heal_t *h, arc_screen_t *s, const uint8_t *r) {
     }
 }
 
-// a run of len (1-255) bytes of the names ($1800-$1AFF: name i at place i
-// in each third) and $1B00 (no sprites) at d, from where the last ended
-static void heal_names(arc_heal_t *h, uint8_t *d, unsigned len) {
-    if (h->name + len > 769) h->name = (uint16_t)(769 - len);
+// a run of the sprites' tables (the heal leaves them in their place)
+static inline bool sprite_run(const uint8_t *r) {
+    const unsigned a = (unsigned)(r[2] & 0x3f) << 8 | r[1];
+    return (a >= ARC_SAT && a < ARC_SAT + 4 * ARC_SPR_MAX) || a >= ARC_SPATTERNS;
+}
+
+// the register the heal sends next, at its value (R1: 16x16 sprites, if on)
+static inline uint8_t heal_reg(const arc_heal_t *h, const arc_screen_t *s) {
+    return (uint8_t)(h->regs[h->reg] | (h->reg == 1 && s->spr ? 0x02 : 0));
+}
+
+// The names ($1800-$1AFF: name i at place i in each third) and, without
+// sprites, $1B00 (none): len (1-255) bytes of them into d, from where the
+// last run ended. `end`: 769 with $1B00, 768 without.
+static void names_bytes(arc_heal_t *h, uint8_t *d, unsigned len, unsigned end) {
+    if (h->name + len > end) h->name = (uint16_t)(end - len);
+    for (unsigned k = 0; k < len; k++) d[k] = h->name + k < 768 ? (uint8_t)(h->name + k) : 0xD0;
+}
+static void names_next(arc_heal_t *h, unsigned len, unsigned end) {
+    h->name = (uint16_t)(h->name + len);
+    if (h->name >= end) h->name = 0;
+}
+
+// a run of them at d: its command and len bytes
+static void heal_names(arc_heal_t *h, const arc_screen_t *s, uint8_t *d, unsigned len) {
+    const unsigned end = s->spr ? 768 : 769;
+    names_bytes(h, d + 4, len, end);
     const unsigned to = ARC_NAMES + h->name;
     d[0] = 1;
     d[1] = (uint8_t)to;
     d[2] = (uint8_t)(to >> 8 | 0x40);
     d[3] = (uint8_t)len;
-    for (unsigned k = 0; k < len; k++) d[4 + k] = h->name + k < 768 ? (uint8_t)(h->name + k) : 0xD0;
-    h->name = (uint16_t)(h->name + len);
-    if (h->name >= 769) h->name = 0;
+    names_next(h, len, end);
 }
 
 // a plain list's: in its blank part, after the sound, one register and a
 // run of the names and $1B00 (names_done: the names have gone once)
-static void heal_plain(arc_heal_t *h, arc_list_t *l, int names) {
-    arc_list_reg(l, h->reg, h->regs[h->reg]);
+static void heal_plain(arc_heal_t *h, const arc_screen_t *s, arc_list_t *l, int names) {
+    arc_list_reg(l, h->reg, heal_reg(h, s));
     h->reg = (uint8_t)((h->reg + 1) & 7);
     if (names > 255) names = 255;
     if (names > 0) {
-        const unsigned len = (unsigned)names;
-        if (h->name + len > 769) h->name = (uint16_t)(769 - len);
-        uint8_t *d = arc_list_run(l, (uint16_t)(ARC_NAMES + h->name), names);
-        for (unsigned k = 0; k < len; k++) d[k] = h->name + k < 768 ? (uint8_t)(h->name + k) : 0xD0;
-        h->name = (uint16_t)(h->name + len);
-        if (h->name >= 769) h->name = 0;
+        const unsigned len = (unsigned)names, end = s->spr ? 768 : 769;
+        uint8_t d[255];
+        names_bytes(h, d, len, end);
+        arc_list_run_bytes(l, (uint16_t)(ARC_NAMES + h->name), d, names);
+        names_next(h, len, end);
     }
     h->healed++;
 }
@@ -472,7 +718,7 @@ size_t arc_heal_list(arc_heal_t *h, arc_screen_t *s, uint8_t *out, size_t n) {
     int found = 0, samples = 0, gap = -1;
     while (i + 3 < n && found < RUNS) {
         if (out[i] == 1) {
-            if (out[i + 3] >= 5 && samples > gap && (found || samples <= 3)) {
+            if (out[i + 3] >= 5 && samples > gap && (found || samples <= 3) && !sprite_run(out + i)) {
                 at[found++] = i;
                 gap = samples;
             }
@@ -487,17 +733,17 @@ size_t arc_heal_list(arc_heal_t *h, arc_screen_t *s, uint8_t *out, size_t n) {
     h->refreshed_was = refreshed;
     if (!found) return n;
     for (int r = 0; r < found; r++) unsend(h, s, out + at[r]);
-    for (int r = 1; r < found; r++) heal_names(h, out + at[r], out[at[r] + 3]);   // the same length: the same time
+    for (int r = 1; r < found; r++) heal_names(h, s, out + at[r], out[at[r] + 3]);   // the same length: the same time
     // the first: the register (3 bytes, 114 cycles) before the blank part's
     // end, and 4 bytes fewer names in the run's place (124 cycles fewer)
     const size_t a = at[0];
     const unsigned m = out[a + 3];
     memmove(out + 3, out, a);
     out[0] = 3;
-    out[1] = h->regs[h->reg];
+    out[1] = heal_reg(h, s);
     out[2] = (uint8_t)(0x80 | h->reg);
     h->reg = (uint8_t)((h->reg + 1) & 7);
-    heal_names(h, out + a + 3, m - 4);
+    heal_names(h, s, out + a + 3, m - 4);
     memmove(out + a + 3 + m, out + a + 4 + m, n - (a + 4 + m));
     h->healed++;
     return n - 1;

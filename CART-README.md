@@ -23,6 +23,8 @@ Universal's 1983 arcade game, played from your own MAME ROM set.
 
 The arcade's screen stands up, so the play field is scaled to three quarters in the middle of the TV. The scores, lives and scene number are at the sides at their own size.
 
+Mr. Do and the monsters are the console's sprites, so their colours don't run into the walls. The console shows four sprites on a line, so when more share a floor, the extra ones are drawn into the picture.
+
 ## Credits
 
 - MAME 0.288: the docastle driver (Brad Oliver, Nicola Salmoria and others), the HD6845S, the SN76489A, the TMS1025, the input merger, the screen's timing, the Z80 (Juergen Buchmueller, Andrei I. Holub) and the scheduler (Aaron Giles), BSD 3-Clause: <https://github.com/mamedev/mame>

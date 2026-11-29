@@ -27,14 +27,15 @@ void dcv_init(const uint8_t *tiles, const uint8_t *sprites, const uint8_t *prom)
     dcv_palette(prom);
 }
 
+uint32_t dcv_colour(uint8_t p) {
+    const int r = 0x23 * ((p >> 5) & 1) + 0x4b * ((p >> 6) & 1) + 0x91 * ((p >> 7) & 1);
+    const int g = 0x23 * ((p >> 2) & 1) + 0x4b * ((p >> 3) & 1) + 0x91 * ((p >> 4) & 1);
+    const int b = 0x52 * (p & 1) + 0xad * ((p >> 1) & 1);
+    return (uint32_t)(r << 16 | g << 8 | b);
+}
+
 void dcv_palette(const uint8_t *prom) {
-    for (int i = 0; i < 256; i++) {
-        const uint8_t p = prom[i];
-        const int r = 0x23 * ((p >> 5) & 1) + 0x4b * ((p >> 6) & 1) + 0x91 * ((p >> 7) & 1);
-        const int g = 0x23 * ((p >> 2) & 1) + 0x4b * ((p >> 3) & 1) + 0x91 * ((p >> 4) & 1);
-        const int b = 0x52 * (p & 1) + 0xad * ((p >> 1) & 1);
-        dcv_rgb[i] = (uint32_t)(r << 16 | g << 8 | b);
-    }
+    for (int i = 0; i < 256; i++) dcv_rgb[i] = dcv_colour(prom[i]);
 }
 
 // the tile layer's pen at screen (x, y), 0-15, and its colour's base

@@ -27,5 +27,7 @@ void dcv_init(const uint8_t *tiles, const uint8_t *sprites, const uint8_t *prom)
 void dcv_palette(const uint8_t *prom);
 // a pen's colour: 0xRRGGBB, for pen p (0-255: the PROM's index)
 extern uint32_t dcv_rgb[256];
+// a PROM byte's colour, 0xRRGGBB (dcv_palette's, without its table)
+uint32_t dcv_colour(uint8_t p);
 // the whole picture: DCV_W x DCV_H pens (the PROM's index), MAME's bitmap
 void dcv_draw(const dcv_state_t *v, uint8_t *pens);

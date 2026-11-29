@@ -44,7 +44,12 @@ static arc_late_t late;
 // (arclist.h's ARC_PCM_LIST_T, and ARC_LIST_LIMIT for a plain one), and a
 // byte of one costs 23 or more, so it's under 3 KB (CVF_LIST_MAX is 16).
 static uint8_t list[4096];
-static fs_t fs;
+// the card's file system, which only the ROMs' loading needs, then the
+// room the characters take as the console's sprites (dcpic.h)
+static union {
+    fs_t fs;
+    dcp_room_t pic;
+} room;
 
 // ---- the console ---------------------------------------------------------------------
 static void serve(void) {
@@ -73,6 +78,10 @@ static void __attribute__((noreturn)) stop(const char *l1, const char *l2, const
     _Static_assert(sizeof rom >= ARC_W * ARC_H, "the message's canvas");
     memset(px, ARC_BLACK, ARC_W * ARC_H);
     arc_screen_init(&screen);
+    // no sprites, and the attributes' end sent again (the game may have had some)
+    arc_screen_sprites(&screen, &room.pic.spr);
+    room.pic.spr.sat_again[0] = 1;
+    room.pic.spr.pending = true;
     text(px, 2, 2, "MR. DO'S CASTLE", 11);
     text(px, 2, 5, l1, 15);
     text(px, 2, 6, l2, 15);
@@ -89,7 +98,7 @@ static void __attribute__((noreturn)) stop(const char *l1, const char *l2, const
 // ---- the ROMs --------------------------------------------------------------------------
 static uint32_t load(void *ctx, const arc_rom_t *roms, int n, uint8_t *buf, uint32_t max) {
     (void)ctx;
-    return arc_roms_load(&fs, "/DOCASTLE", "/DOCASTLE.ZIP", roms, n, buf, max, serve);
+    return arc_roms_load(&room.fs, "/DOCASTLE", "/DOCASTLE.ZIP", roms, n, buf, max, serve);
 }
 static void tiles(void *ctx, const uint8_t *t, const uint8_t *prom) {
     (void)ctx;
@@ -97,7 +106,7 @@ static void tiles(void *ctx, const uint8_t *t, const uint8_t *prom) {
 }
 
 static void load_roms(void) {
-    if (!cvsd_card_in() || !cvsd_init() || fs_mount(&fs, cvsd_read) != FS_OK)
+    if (!cvsd_card_in() || !cvsd_init() || fs_mount(&room.fs, cvsd_read) != FS_OK)
         stop("NO CARD", "", "DOCASTLE: no card");
     // in passes through the ROMs' own room, the last through the screen's
     // copies (arc_screen_init after)
@@ -114,6 +123,7 @@ static void load_roms(void) {
         stop("THE ROMS AREN'T ON THE CARD", line, note);
     }
     arc_screen_init(&screen);
+    dcp_room(&screen, &room.pic);
 }
 
 // ---- the players ------------------------------------------------------------------------

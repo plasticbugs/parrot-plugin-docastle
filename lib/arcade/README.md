@@ -129,6 +129,34 @@ a list's time:
   can't take a busy screen's changes that fast, and the time goes to the
   board instead.
 
+## Sprites
+
+A board's moving characters can be the console's own 16x16 sprites, over
+the picture, so they stay sharp where the picture's 8 pixels would run
+their colours together. Give the screen a room for them after
+`arc_screen_init()`, then each picture's sprites, the front first:
+
+```c
+static arc_sprites_t spr;               // 2.4 KB
+arc_screen_sprites(&screen, &spr);
+...
+arc_sprite_t s[ARC_SPR_MAX];            // x, y: its top left on the TV; rows[r]: bit 15 its left pixel
+...
+arc_sprites_set(&screen, s, n);
+```
+
+R1 goes to $E2 (16x16) with the next list and every plain list. The
+attributes are at $1B00 (R5 $36), the patterns at $3800 (R6 7), 64 of
+them. A pattern goes to a slot that has it, or else to one no sprite
+shows, the one let go longest ago first, before the attributes that show
+it, so the console never shows a pattern half sent. A plain list puts
+the changes in its blank part as far as they go; a list with samples
+has no blank part, so they go in its first gaps, the attributes from the
+end back, a sprite's 4 bytes in one run. Only the changes go. The TMS9918
+shows 4 sprites on a line and no more: the plugin chooses which, and
+draws the rest into the picture. `arc_screen_shown()` and
+`arc_screen_wanted()` have the sprites in them.
+
 ## When the console misreads a byte
 
 Now and then the console reads a byte of a list wrong off the cart's
@@ -170,6 +198,21 @@ that the registers and tables end up as in a clean run.
 
 A plugin that sets a register of its own (`arc_list_reg`) puts its value
 in `heal.regs`, or the heal puts the kernel's back.
+
+With sprites on, the heal sends R1 as $E2, its names run stops at $1AFF,
+and every 4th list it sends the sprites' tables again a piece at a time:
+all the attributes, then each pattern a sprite shows, in turn. It never
+replaces a run of theirs. `lib/test.sh` breaks an attribute, a pattern a
+sprite shows and R1: all are right again in 20 lists.
+`tools/mame-heal.sh` checks the registers against the kernel's, so with
+sprites on, judge R1 against a clean run's.
+
+A pattern byte the screen's copy of the console (`vram_pat`) has as
+wanted is on the console. The heal forgets a byte by making its copy
+`~want`, so a byte still to go whose new want is its copy goes anyway.
+Before, a forgotten byte that came to be wanted as `~` what it was
+counted as sent, and the console showed it inverted until it changed or
+the heal came round to it again.
 
 ## A board model on the Mac
 
@@ -220,7 +263,11 @@ Parrot Cart contributors' own, under the kit's MIT license.
 - the loop's VBLANK slots and the coin switch;
 - the black-run skip, the heal (a broken register, names, $1B00 and
   table bytes put right, the lists still well-formed and long enough),
-  and the parts' budget and stuck rule.
+  and the parts' budget and stuck rule;
+- 14 sprites moving over a picture for 120 lists, plain and with
+  samples: after each list the model of the console shows what the
+  screen thinks it shows, and in the end what's wanted; then the heal
+  puts a broken attribute, pattern and R1 right.
 
 `test/run.sh arcade` runs `test/arcade` on the console's model and in
 MAME: 162 lists back to back in 3 seconds, none waited for, the same
