@@ -1,4 +1,4 @@
-Mr. Do's Castle now runs the cart at 150 MHz, not 200. That keeps the picture steadier on a console without the Super Game Module.
+Fixes the full-screen flashes and most of the stray lines on consoles without the Super Game Module.
 
 - Mr. Do's Castle from your own MAME 0.288 set. Put `docastle.zip` in `/DOCASTLE` on the card and the plugin in `/PLUGINS/ARCADE`.
 - The board runs as MAME runs it, with its four sound chips. One or two players take turns, with the console's controllers or a USB pad on a powered hub.
@@ -8,4 +8,4 @@ Mr. Do's Castle now runs the cart at 150 MHz, not 200. That keeps the picture st
 
 It's made with MAME 0.288's docastle driver and chips (BSD 3-Clause), the Parrot Cart plugin template and SDK (MIT), TinyUSB (MIT) and the Raspberry Pi Pico SDK (BSD 3-Clause). The README and THIRD-PARTY.md have the full credits. The plugin has no ROMs in it.
 
-Source: https://github.com/plasticbugs/parrot-plugin-docastle/tree/v0.1.5
+Source: https://github.com/plasticbugs/parrot-plugin-docastle/tree/v0.1.6
