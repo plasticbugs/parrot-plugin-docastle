@@ -1,3 +1,5 @@
+Works with more USB pads: Xbox 360, Xbox One and Series pads, and the Logitech F310 in either mode. Fixes pads that were found but never sent their buttons.
+
 Fixes the full-screen flashes and most of the stray lines on consoles without the Super Game Module.
 
 - Mr. Do's Castle from your own MAME 0.288 set. Put `docastle.zip` in `/DOCASTLE` on the card and the plugin in `/PLUGINS/ARCADE`.
@@ -8,4 +10,4 @@ Fixes the full-screen flashes and most of the stray lines on consoles without th
 
 It's made with MAME 0.288's docastle driver and chips (BSD 3-Clause), the Parrot Cart plugin template and SDK (MIT), TinyUSB (MIT) and the Raspberry Pi Pico SDK (BSD 3-Clause). The README and THIRD-PARTY.md have the full credits. The plugin has no ROMs in it.
 
-Source: https://github.com/plasticbugs/parrot-plugin-docastle/tree/v0.1.6
+Source: https://github.com/plasticbugs/parrot-plugin-docastle/tree/v0.1.7
