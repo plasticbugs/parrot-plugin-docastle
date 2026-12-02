@@ -9,8 +9,11 @@ Universal's 1983 arcade game, played from your own MAME ROM set.
 - Keypad \* or #: a coin (the pad's minus button)
 - Keypad 1: start a one-player game (the pad's plus button)
 - Keypad 2: start a two-player game
+- Keypad 3: the settings page (the pad's Home button)
 - Either controller plays. In a two-player game the players take turns, as on the upright cabinet.
 - RESET, or both fire buttons and \* held for 2 seconds: back to the cart's menu
+
+The settings page has the arcade's DIP switches: the difficulty, how hard EXTRA is, the lives, a credit for the diamond, and the coins. A change starts the game again and is kept in `docastle.dip` next to the set, with cart firmware 1.14 or later.
 
 ## What it needs
 
@@ -64,7 +67,8 @@ That makes `build/DOCASTLE.CVP`, which runs the cart at 150 MHz. `-DDC_CLOCK=200
 
 The tests read your own `docastle.zip` from `DC_ROMS`. Nothing from the set is in this repository. `test/run.sh docastle-game` plays it from `/DOCASTLE` on a card image, `docastle-need` reads it where the menu found it, in a folder of its own, and `docastle-wrong` gives the plugin a zip that isn't Mr. Do's Castle's set.
 
-- `sh test/dc/compare.sh random 1 7200` runs the board model and MAME (headless) on the same two minutes of play and compares them frame by frame: both CPUs' registers and RAM, the sprite, video and colour RAM, every write to the latch and the sound chips with its time, and a picture a second. `sweep` instead of `random 1` is a busier game, and `DC_PLAYERS=2` makes a two-player one.
+- `sh test/dc/compare.sh random 1 7200` runs the board model and MAME (headless) on the same two minutes of play and compares them frame by frame: both CPUs' registers and RAM, the sprite, video and colour RAM, every write to the latch and the sound chips with its time, and a picture a second. `sweep` instead of `random 1` is a busier game, and `DC_PLAYERS=2` makes a two-player one. `DC_DSW="5e ff"` sets the DIP switches in both.
+- `sh test/dips.sh` tests the settings page: the board started again with new switches against one powered on with them (`test/dc/restart.c`), then the plugin on the kit's model with a card as the menu leaves it, the same card again, and cards with no `docastle.dip`, each checked in MAME's real kernel too when `MAME_ROMPATH` has the ColecoVision BIOS.
 - `test/dc/build.sh` builds the model alone (`test/dc/dchost.c`). Its `-tvcheck 1` checks every frame's TV picture, made a piece at a time, against the board's whole picture without the characters made sprites (but for their other colours), each sprite's pattern, colour and place against the character scaled by itself, and that no line has more than 4. `-sprites 0` puts all the characters in the picture.
 - `test/bench.c` times the lists on the kit's model of the cart's M33 (`tools/armcount`). Its header has the commands. Built for the computer, it also runs each list on a model of the console's VDP and checks that it holds what the plugin thinks it does.
 - `test/dc/mknoise.py` makes `src/dcnoise.h`, the sound's table for a silent noise channel.

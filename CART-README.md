@@ -9,8 +9,11 @@ Universal's 1983 arcade game, played from your own MAME ROM set.
 - Keypad \* or #: a coin (the pad's minus button)
 - Keypad 1: start a one-player game (the pad's plus button)
 - Keypad 2: start a two-player game
+- Keypad 3: the settings page (the pad's Home button)
 - Either controller plays. In a two-player game the players take turns, as on the upright cabinet.
 - RESET, or both fire buttons and \* held for 2 seconds: back to the cart's menu
+
+The settings page has the arcade's DIP switches: the difficulty, how hard EXTRA is, the lives, a credit for the diamond, and the coins. A change starts the game again and is kept in `docastle.dip` next to the set, with cart firmware 1.14 or later.
 
 ## What it needs
 

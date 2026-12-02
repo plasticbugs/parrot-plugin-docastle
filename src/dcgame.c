@@ -26,6 +26,7 @@
 arc_run_t dcg_run;
 arc_heal_t dcg_heal;
 uint32_t dcg_coins;
+uint8_t dcg_dsw1 = DC_DSW1_DEFAULT, dcg_dsw2 = DC_DSW2_DEFAULT;
 static dcv_state_t s_keep[2];          // the picture's state at the VBLANKs (arcrun.h's slots)
 static arc_coin_t s_coin;
 static uint8_t s_dir, s_held;          // the 4-way stick: the way that counts, and the ways held
@@ -42,15 +43,20 @@ void dc_on_vblank(void) {
 void dc_on_sn(int chip, uint8_t data, uint64_t tick) { dcs_write(chip, data, tick); }
 
 void dcg_start(const dc_rom_t *rom) {
-    arc_heal_init(&dcg_heal);
     dcp_sprites(rom->sprites);          // (dcp_init has had the tiles: dc_roms_load)
+    dcg_restart(rom);
+}
+
+void dcg_restart(const dc_rom_t *rom) {
+    arc_heal_init(&dcg_heal);
     dcs_init();
     dcs_gain = DC_GAIN;
-    dc_in = (dc_inputs_t){0xff, 0xff, 0xff, DC_DSW1_DEFAULT, DC_DSW2_DEFAULT};
+    dc_in = (dc_inputs_t){0xff, 0xff, 0xff, dcg_dsw1, dcg_dsw2};
     dc_power_on(rom->main, rom->sub);
     arc_run_start(&dcg_run, dc_time(), ARC_CYCLES_Q16(DC_HZ), LEAD, 4);
     dcs_start(dc_time());
     s_dir = s_held = 0;
+    s_coin = (arc_coin_t){0};
     dcg_coins = 0;
 }
 

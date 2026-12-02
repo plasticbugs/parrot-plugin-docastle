@@ -29,7 +29,7 @@
 //     (tiles 045 058 054 052 041, pen 15)
 // It exits 1 if any check fails. -dsw1 HEX: the board's DSW1 (db: the
 // rack test, which goes on to the next scene every few seconds, to see
-// every scene's colours). -poke F,ADDR,V: main RAM ADDR (hex) set to V
+// every scene's colours); -dsw2 HEX: DSW2 (the coins). -poke F,ADDR,V: main RAM ADDR (hex) set to V
 // (hex) at VBLANK F (-poke 1000,811a,a8: E, T and A for the player up).
 // -sprites 0: all the characters in the bitmap, as up to 0.1.2. -tvflip 1:
 // the cart's picture of each state turned round, as a cocktail cabinet
@@ -615,6 +615,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(k, "-sprites")) tv_sprites = atoi(v);
         else if (!strcmp(k, "-tvflip")) tv_flip = atoi(v);
         else if (!strcmp(k, "-dsw1")) dc_in.dsw1 = (uint8_t)strtol(v, NULL, 16);
+        else if (!strcmp(k, "-dsw2")) dc_in.dsw2 = (uint8_t)strtol(v, NULL, 16);
         else if (!strcmp(k, "-poke")) {
             char *e;
             poke_at = strtol(v, &e, 10);

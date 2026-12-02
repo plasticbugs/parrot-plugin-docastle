@@ -13,6 +13,12 @@
 // the middle of the TV, the scores and lives at the sides) and plays its
 // sound as samples (dcsound.c, lib/arcade's DAC).
 //
+// Keypad 3 (or a USB pad's Home) opens the settings page: the board's DIP
+// switches by MAME's names (lib/dips, src/docastle_dips.h), kept in
+// docastle.dip next to the set. A change starts the board again, as at
+// power on. The file is made by the menu (firmware 1.14, USES dips): the
+// plugin, short of RAM, only writes into it (DIPS_NO_CREATE, dcdips.c).
+//
 //   note "DOCASTLE 60/s 0 late 9.1ms"     pictures a second, lists the
 //                                          console ran again, the longest
 //                                          list's work in the last second
@@ -34,6 +40,9 @@
 #include "dcgame.h"
 #include "dcpic.h"
 #include "dcroms.h"
+#include "dips/dipsarc.h"
+#include "dips/dipscard.h"
+#include "docastle_dips.h"
 #include "font8.h"                      // the menu's 8x8 font, ASCII 32-95
 #include "gbkernel.h"
 #include "handoff.h"
@@ -46,12 +55,16 @@ static arc_late_t late;
 // (arclist.h's ARC_PCM_LIST_T, and ARC_LIST_LIMIT for a plain one), and a
 // byte of one costs 23 or more, so it's under 3 KB (CVF_LIST_MAX is 16).
 static uint8_t list[4096];
-// the card's file system, which only the ROMs' loading needs, then the
-// room the characters take as the console's sprites (dcpic.h)
+// the card's file system, which only the ROMs' loading needs (and the
+// settings page's saving, while the game is stopped), then the room the
+// characters take as the console's sprites (dcpic.h)
 static union {
     fs_t fs;
     dcp_room_t pic;
 } room;
+static dips_t dips;                     // the settings page and the board's switches
+static char folder_buf[FS_LNAME];
+static const char *folder = "/";        // the set's folder: docastle.dip's
 
 // ---- the console ---------------------------------------------------------------------
 static void serve(void) {
@@ -134,6 +147,14 @@ static void load_roms(void) {
         }
         stop("THE ROMS AREN'T ON THE CARD", line, "PUT MAME'S DOCASTLE.ZIP", "IN /ARCADE ON THE CARD", note);
     }
+    // the switches: MAME's, or docastle.dip's next to the set (read while
+    // the card is still there; the list's room is free for a sector)
+    dips_init(&dips, &docastle_dips);
+    folder = dips_folder(&room.fs, "/DOCASTLE", folder_buf);
+    if (dips_load(&dips, &room.fs, folder, list)) {
+        dcg_dsw1 = dips_port(&dips, 0, dcg_dsw1);
+        dcg_dsw2 = dips_port(&dips, 1, dcg_dsw2);
+    }
     arc_screen_init(&screen);
     dcp_room(&screen, &room.pic);
 }
@@ -143,7 +164,9 @@ static void load_roms(void) {
 // button (any face button) is the hammer, keypad * or # (a pad's minus) a
 // coin, keypad 1 (a pad's plus) starts one player and keypad 2 two. The
 // players take turns on the same controls, as on the upright cabinet.
-static void read_keys(dcg_keys_t *k) {
+// Keypad 3 on either (a pad's Home) is the settings page's: *page gets its
+// keys (lib/dips).
+static void read_keys(dcg_keys_t *k, unsigned *page) {
     uint8_t joy, fire, lines, joy2, fire2, lines2;
     cvf_input(&joy, &fire, &lines);                     // low = pressed: up 1, right 2, down 4, left 8
     cvf_input2(&joy2, &fire2, &lines2);
@@ -163,7 +186,48 @@ static void read_keys(dcg_keys_t *k) {
     k->coin = key == CVIN_STAR || key == CVIN_HASH || key2 == CVIN_STAR || key2 == CVIN_HASH || (buttons & GP_MINUS);
     k->start1 = key == 1 || key2 == 1 || (buttons & GP_PLUS);
     k->start2 = key == 2 || key2 == 2;
+    *page = dips_keys(k->up, k->down, k->left, k->right, k->fire, key, key2, buttons & GP_HOME);
 }
+
+// ---- the settings page (lib/dips's dips_frame()) -----------------------------------------
+// The game stops while it's up; the lists are plain ones, the page and silence.
+static void page_open(void *ctx) {
+    (void)ctx;
+    dips_arc_open(&screen);
+}
+
+static void page_list(void *ctx) {
+    (void)ctx;
+    uint8_t psg[10];
+    send(dips_arc_list(&dips, &screen, list, psg, arc_dac_silence(&dac, psg)));
+}
+
+// the page closed. Changed: docastle.dip written (the card mounted again in
+// the characters' room, which is made new below; the list's room free for a
+// sector, its last list copied out), and the board at power on with the
+// switches. Either way the screen black again (the page's text off the
+// columns the game doesn't draw), the characters' sprites from none, the
+// whole picture drawn again, and the late count started again.
+static void page_back(void *ctx, bool changed) {
+    (void)ctx;
+    if (changed) {
+        dips.saved = false;
+        if (cvsd_card_in() && fs_mount(&room.fs, cvsd_read) == FS_OK) {
+            fs_set_writer(&room.fs, cvsd_write);
+            dips.saved = dips_save(&dips, &room.fs, folder, list);
+        }
+        if (!dips.saved) cvf_note("DOCASTLE: settings not saved");
+        dcg_dsw1 = dips_port(&dips, 0, dcg_dsw1);
+        dcg_dsw2 = dips_port(&dips, 1, dcg_dsw2);
+        dcg_restart(&rom);
+    }
+    dcp_room(&screen, &room.pic);       // (first: arc_screen_sprites() makes its tables new)
+    dips_arc_open(&screen);
+    dcp_all();
+    arc_late_start(&late, cvf_frames(), cvf_waiting());
+}
+
+static const dips_calls_t page_calls = {page_open, page_list, page_back};
 
 int main(void) {
     static const cvf_config_t cfg = {gbkernel_bin, GBKERNEL_BIN_LEN, handoff_bin, HANDOFF_BIN_LEN};
@@ -179,17 +243,20 @@ int main(void) {
     arc_late_start(&late, cvf_frames(), cvf_waiting());
     for (;;) {
         dcg_keys_t k;
-        read_keys(&k);
-        const uint32_t t0 = time_us_32();
-        const int16_t *pcm = dcg_list(&screen, &k);
-        // a byte the console misread is put right (lib/arcade's arc_heal_t):
-        // 32 table places sent again, and a register and names in each list
-        arc_heal_tables(&dcg_heal, &screen, 32);
-        const size_t n = arc_heal_list(&dcg_heal, &screen, list, arc_screen_pcm_list(&screen, list, arc_dac_samples(&dac, pcm, ARC_PCM_N)));
-        if (n > sizeof list) stop("A LIST WAS TOO LONG", "", "", "", "DOCASTLE: list too long");
-        const uint32_t work = time_us_32() - t0;
-        if (work > worst) worst = work;
-        send(n);
+        unsigned page;
+        read_keys(&k, &page);
+        if (dips_frame(&dips, page, NULL, folder, NULL, &page_calls, NULL)) {
+            const uint32_t t0 = time_us_32();
+            const int16_t *pcm = dcg_list(&screen, &k);
+            // a byte the console misread is put right (lib/arcade's arc_heal_t):
+            // 32 table places sent again, and a register and names in each list
+            arc_heal_tables(&dcg_heal, &screen, 32);
+            const size_t n = arc_heal_list(&dcg_heal, &screen, list, arc_screen_pcm_list(&screen, list, arc_dac_samples(&dac, pcm, ARC_PCM_N)));
+            if (n > sizeof list) stop("A LIST WAS TOO LONG", "", "", "", "DOCASTLE: list too long");
+            const uint32_t work = time_us_32() - t0;
+            if (work > worst) worst = work;
+            send(n);
+        }
         if (time_us_32() - t_note >= 1000000) {
             static char note[48];
             // (the menu shows 32 characters of it. GCC sees that huge numbers would cut it
