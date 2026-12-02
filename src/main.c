@@ -2,7 +2,9 @@
 // Copyright (c) 2026 Parrot Cart contributors
 //
 // Mr. Do's Castle: Universal's 1983 arcade game, played from the user's
-// own MAME ROM set (docastle.zip) on the card.
+// own MAME ROM set (docastle.zip: NEEDS /ARCADE/docastle.zip, wherever the
+// menu found it, or under an older menu /ARCADE, then /DOCASTLE and
+// /DOCASTLE.ZIP).
 //
 // The board (dcboard.c) is MAME 0.288's docastle driver: two Z80s at
 // 4 MHz with the latch between them, the CRTC's interrupts, and four
@@ -73,7 +75,9 @@ static void text(uint8_t *px, int col, int row, const char *s, uint8_t colour) {
         }
 }
 
-static void __attribute__((noreturn)) stop(const char *l1, const char *l2, const char *note) {
+// l1, l2: what's wrong; h1, h2: what to do
+static void __attribute__((noreturn)) stop(const char *l1, const char *l2, const char *h1, const char *h2,
+                                           const char *note) {
     uint8_t *px = (uint8_t *)&rom;      // (the ROMs' room: the game never started)
     _Static_assert(sizeof rom >= ARC_W * ARC_H, "the message's canvas");
     memset(px, ARC_BLACK, ARC_W * ARC_H);
@@ -85,8 +89,8 @@ static void __attribute__((noreturn)) stop(const char *l1, const char *l2, const
     text(px, 2, 2, "MR. DO'S CASTLE", 11);
     text(px, 2, 5, l1, 15);
     text(px, 2, 6, l2, 15);
-    text(px, 2, 9, "MAME'S DOCASTLE SET, AS A ZIP", 14);
-    text(px, 2, 10, "OR ITS FILES, IN /DOCASTLE", 14);
+    text(px, 2, 9, h1, 14);
+    text(px, 2, 10, h2, 14);
     text(px, 2, 21, "RESET: BACK TO THE MENU", 14);
     arc_screen_canvas(&screen, px);
     cvf_note(note);
@@ -96,9 +100,12 @@ static void __attribute__((noreturn)) stop(const char *l1, const char *l2, const
 }
 
 // ---- the ROMs --------------------------------------------------------------------------
+// each pass from the set the menu found and the rest of its folder, or
+// under an older menu /ARCADE, then /DOCASTLE and /DOCASTLE.ZIP (ctx: the
+// bool that says the set was the menu's)
 static uint32_t load(void *ctx, const arc_rom_t *roms, int n, uint8_t *buf, uint32_t max) {
-    (void)ctx;
-    return arc_roms_load(&room.fs, "/DOCASTLE", "/DOCASTLE.ZIP", roms, n, buf, max, serve);
+    return arc_roms_need(&room.fs, 0, CVPLUGIN_NEED0, "/DOCASTLE", "/DOCASTLE.ZIP", roms, n, buf, max, serve,
+                         (bool *)ctx);
 }
 static void tiles(void *ctx, const uint8_t *t, const uint8_t *prom) {
     (void)ctx;
@@ -107,11 +114,12 @@ static void tiles(void *ctx, const uint8_t *t, const uint8_t *prom) {
 
 static void load_roms(void) {
     if (!cvsd_card_in() || !cvsd_init() || fs_mount(&room.fs, cvsd_read) != FS_OK)
-        stop("NO CARD", "", "DOCASTLE: no card");
+        stop("NO CARD", "", "PUT MAME'S DOCASTLE.ZIP", "IN /ARCADE ON THE CARD", "DOCASTLE: no card");
     // in passes through the ROMs' own room, the last through the screen's
     // copies (arc_screen_init after)
     arc_rom_t roms[DC_NROMS];
-    const uint32_t found = dc_roms_load(&rom, (uint8_t *)&screen, sizeof screen, load, tiles, NULL, roms);
+    bool menu = false;
+    const uint32_t found = dc_roms_load(&rom, (uint8_t *)&screen, sizeof screen, load, tiles, &menu, roms);
     if (found != ARC_ROMS_ALL(DC_NROMS)) {
         const char *first;
         const int missing = arc_roms_missing(roms, DC_NROMS, found, &first);
@@ -120,7 +128,11 @@ static void load_roms(void) {
         for (char *c = line; *c; c++)
             if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
         snprintf(note, sizeof note, "DOCASTLE: %d of %d ROMs missing", missing, DC_NROMS);
-        stop("THE ROMS AREN'T ON THE CARD", line, note);
+        if (menu) {                     // the set the menu gave: it asks for another next time
+            cvsd_need_bad(0);
+            stop("THAT ISN'T THE DOCASTLE SET", line, "PICK IT AGAIN NEXT TIME", "", note);
+        }
+        stop("THE ROMS AREN'T ON THE CARD", line, "PUT MAME'S DOCASTLE.ZIP", "IN /ARCADE ON THE CARD", note);
     }
     arc_screen_init(&screen);
     dcp_room(&screen, &room.pic);
@@ -174,7 +186,7 @@ int main(void) {
         // 32 table places sent again, and a register and names in each list
         arc_heal_tables(&dcg_heal, &screen, 32);
         const size_t n = arc_heal_list(&dcg_heal, &screen, list, arc_screen_pcm_list(&screen, list, arc_dac_samples(&dac, pcm, ARC_PCM_N)));
-        if (n > sizeof list) stop("A LIST WAS TOO LONG", "", "DOCASTLE: list too long");
+        if (n > sizeof list) stop("A LIST WAS TOO LONG", "", "", "", "DOCASTLE: list too long");
         const uint32_t work = time_us_32() - t0;
         if (work > worst) worst = work;
         send(n);

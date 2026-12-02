@@ -14,7 +14,7 @@ Universal's 1983 arcade game, played from your own MAME ROM set.
 
 ## What it needs
 
-- The docastle set from MAME 0.288 (Mr. Do's Castle, set 1), as `docastle.zip` or its 11 files, in `/DOCASTLE` on the card. The screen says which file is missing.
+- The docastle set from MAME 0.288 (Mr. Do's Castle, set 1), as `docastle.zip` or its 11 files. It can go anywhere on the card. The cart looks for `/ARCADE/docastle.zip` first. If it isn't there, the cart asks you to pick it the first time and remembers where it is. For loose files, pick any one of them. The screen says which file is missing. Cart firmware older than 1.11 looks only in `/ARCADE` and `/DOCASTLE`.
 - The plugin goes in `/PLUGINS/ARCADE` with the other arcade games.
 - It runs the cart at 150 MHz.
 - For a USB game pad, a powered USB hub between it and the cart.
