@@ -3,15 +3,17 @@
 against bus cycles shaped like PSG Synth's kernel (midihello.asm).
 
     python3 -I cvkernel_sim.py PLUGIN.elf [--ops N] [--seeds N] [--bounce [--hit P]]
-            [--mhz N] [--model M] [--quiet]
+            [--mhz N] [--model M] [--quiet] [--old]
 
 The cart's side is the plugin's object code (cvkernel.c's serve and
 on_header), run by cvserve_sim.py's Thumb-2 interpreter with its cycle
 counts. The console's side is made up in the kernel's shapes: its code and
 operands in the fixed part ($8024-$87FF, opcode fetches followed by the way
-to the refresh address), the mailbox ($FF00-$FF1F) and the list ($A000 on)
-read as data, the reports (two reads of $FF80-$FFFF each), I/O, RAM; and at
-the end a RESET (the BIOS reading the header, $8000 and $8001).
+to the refresh address), the mailbox ($8F00-$8F1F) and the list ($9000-$9FFF)
+read as data, the reports (two reads of $8F80-$8FFF each), I/O, RAM; and at
+the end a RESET (the BIOS reading the header, $8000 and $8001). That is the
+quiet layout, all in the kernel's 8K; --old has the mailbox at $FF00, the
+reports at $FF80 and the lists at $A000 up, as kernels before it did.
 
 Checked: every cart read has the right byte from set-up time before the Z80
 samples it; every report read is counted once, with its address, and
@@ -48,9 +50,16 @@ def image_byte(a):                         # what the image holds at cart addres
     return (a * 0x9E3779B1 >> 13) & 0xff
 
 
+# the kernel's map (mailbox.h): the mailbox, its reports, the list, and the list's size
+QUIET = (0x8f00, 0x8f80, 0x9000, 0x1000)
+OLD = (0xff00, 0xff80, 0xa000, 0x2000)
+LAYOUT = QUIET
+
+
 def program(bus, rng, ops):
     """the kernel's bus cycles; returns the report reads as (index into
     bus.checks, cart address), and when the RESET's header read starts"""
+    mb, rep, lst, lsize = LAYOUT
     R = [0]
     reports = []
     def m1(a):
@@ -63,12 +72,12 @@ def program(bus, rng, ops):
             m1(pc); bus.cycle('rd', pc + 1)
             if rng.random() < 0.5: m1(pc + 2)
         elif k < 0.45:                     # ld a,(nn) from the mailbox
-            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); bus.cycle('rd', 0xff00 + rng.randrange(0x20))
+            m1(pc); bus.cycle('rd', pc + 1); bus.cycle('rd', pc + 2); bus.cycle('rd', mb + rng.randrange(0x20))
         elif k < 0.60:                     # the list: a byte to the VDP (outi), one each 30 T or more
-            m1(pc); m1(pc + 1); bus.idle(1); bus.cycle('rd', 0xa000 + rng.randrange(0x2000)); bus.cycle('io', 0x00be)
+            m1(pc); m1(pc + 1); bus.idle(1); bus.cycle('rd', lst + rng.randrange(lsize)); bus.cycle('io', 0x00be)
             bus.idle(rng.randrange(4, 12))
-        elif k < 0.68:                     # a report: ld a,(hl) twice at $FF80-$FFFF, then ret
-            a = 0xff80 + rng.randrange(0x80)
+        elif k < 0.68:                     # a report: ld a,(hl) twice at the reports' 128, then ret
+            a = rep + rng.randrange(0x80)
             for _ in range(2):
                 m1(pc); reports.append((len(bus.checks), a)); bus.cycle('rd', a)
             m1(pc + 1); bus.cycle('rd', 0x73fe); bus.cycle('rd', 0x73ff)
@@ -101,8 +110,10 @@ def run(elf, seed, ops, bounce=0.0, quiet=False, model='nominal', slack=0.0):
     for a in range(0x8000): img[cs.raw(a)] = image_byte(0x8000 | a)
     cpu.banks = [(img_at, img)]
     lg = cs.LINE_GPIO
-    win_val = sum(1 << lg[l] for l in range(7, 15))
-    for name, v in (('win_mask', win_val | NCART), ('win_val', win_val), ('a5_gpio', lg[5]), ('a6_gpio', lg[6])):
+    rep = LAYOUT[1] - 0x8000               # (mailbox_setup(): A7-A14 as REPORT_BASE has them, nCART low)
+    win_val = sum(1 << lg[l] for l in range(7, 15) if rep >> l & 1)
+    win_mask = sum(1 << lg[l] for l in range(7, 15)) | NCART
+    for name, v in (('win_mask', win_mask), ('win_val', win_val), ('a5_gpio', lg[5]), ('a6_gpio', lg[6])):
         cpu.ram[sym[name][0]] = v
     rep, rep_n = sym['report'][0], sym['report_n'][0]
     traced = {v[0] & ~1 for k, v in sym.items() if k == 'serve_traced' or k.startswith('serve_traced.')}
@@ -240,8 +251,10 @@ if __name__ == '__main__':
     ap.add_argument('--mhz', type=float, default=150)
     ap.add_argument('--model', default='nominal', choices=['nominal', 'early', 'slow', 'late'])
     ap.add_argument('--quiet', action='store_true')
+    ap.add_argument('--old', action='store_true', help="the old layout: the mailbox at $FF00, the lists at $A000 up")
     a = ap.parse_args()
     cs.set_mhz(a.mhz)
+    if a.old: LAYOUT = OLD
     fails = nbad = resets = 0
     w = {'m1': 1e9, 'rd': 1e9}
     for s in ([a.seed] if a.seed is not None else range(a.seeds)):
@@ -249,7 +262,7 @@ if __name__ == '__main__':
                                a.slack if a.slack is not None else 30.0 if a.bounce else 0.0)
         fails += not ok; nbad += b; resets += er
         for k in w: w[k] = min(w[k], worst[k])
-    print('cvkernel.c at %g MHz, %s bus%s: wrong bytes %d, false RESETs %d; smallest margin: opcode %.0f ns, data %.0f ns'
-          % (a.mhz, a.model, ', disturbed pins' if a.bounce else '', nbad, resets, w['m1'], w['rd']))
+    print('cvkernel.c at %g MHz, %s bus%s, %s layout: wrong bytes %d, false RESETs %d; smallest margin: opcode %.0f ns, data %.0f ns'
+          % (a.mhz, a.model, ', disturbed pins' if a.bounce else '', 'old' if a.old else 'quiet', nbad, resets, w['m1'], w['rd']))
     print('cvkernel_sim: %s' % ('ok' if not fails else '%d run(s) FAILED' % fails))
     sys.exit(1 if fails else 0)
