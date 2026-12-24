@@ -58,6 +58,6 @@ cvcart_features(mr_do_s_castle PADS ONE_PAD CARD)
 # late; at 200 it takes 12.2 ms, the longest 17.8, none late.
 # -DDC_CLOCK=200 builds the 200 MHz one, to compare.
 set(DC_CLOCK 150 CACHE STRING "the plugin's clock, MHz (150 or 200)")
-cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.10 BY "Parrot Cart"
+cvcart_plugin(mr_do_s_castle ID parrotcart.docastle NAME "Mr. Do's Castle" VERSION 0.1.11 BY "Parrot Cart"
               ICON src/icon.txt README CART-README.md FILE DOCASTLE.CVP
               NEEDS /ARCADE/docastle.zip USES dips CLOCK ${DC_CLOCK})
